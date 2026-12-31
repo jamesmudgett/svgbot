@@ -6,7 +6,7 @@
 
 **[https://svg.bot](https://svg.bot)**
 
-**Accurate image to fontless SVG conversion using pure computer vision and geometry.** Instead of picking one naive tracer or paying for heavy GPU neural models, SvgBot discovers true flat palettes in CIE Lab space, removes anti-aliasing color fringes, runs multiple VTracer strategies, ranks candidates with perceptual fidelity plus vector parsimony, and applies gated residual refinement and smoothing on CPU. Optional **x402** and **MPP** payments let autonomous agents pay per conversion.
+**Accurate image to fontless SVG conversion using pure computer vision and geometry.** Instead of picking one naive tracer or paying for heavy GPU neural models, SvgBot discovers true flat palettes in CIE Lab space, removes anti-aliasing color fringes, runs multiple VTracer strategies, ranks candidates with perceptual fidelity plus vector parsimony, and applies gated residual refinement and smoothing on CPU inside a dedicated multi-thread + multi-process worker pool. Optional **x402** and **MPP** payments (with shared complexity-based dynamic pricing) let autonomous agents pay per conversion.
 
 ## Why search-and-refine on CPU?
 
@@ -18,9 +18,10 @@ SvgBot uses deterministic math and CV:
 |--------------------|--------|
 | Naive RGB color quantization (invents AA halos) | Interior-pixel **CIELAB palette discovery** + **AA de-fringing** |
 | Discards or corrupts PNG alpha | Full **RGBA transparency preservation** end-to-end |
-| One fixed preset for every image | Classifies `logo` / `illustration` / `photo` and routes tracing strategies accordingly |
+| One fixed preset for every image | Classifies `logo` / `illustration` / `photo` (routing smooth gradients to `illustration`) |
 | Rewards jagged pixel-hugging edges | Ranks candidates by **multi-scale CIELAB + Scharr/SSIM + vector parsimony (MDL)** |
 | Output is final | Bounded **residual diff-and-patch** + **geometry smoothing**, gated so quality cannot regress |
+| Blocks the API event loop under load | Dedicated **multi-thread + multi-process worker pool** with bounded queue backpressure |
 
 ---
 
@@ -31,7 +32,8 @@ SvgBot uses deterministic math and CV:
 The input image is loaded in RGBA (preserving transparency), checked against per-kind dimension limits (`4096 px` logos, `3072 px` illustrations, `1536 px` photos), and analyzed with **`discover_palette`**:
 
 - Samples only opaque, low-gradient interior pixels in perceptual CIE Lab space.
-- Merges near-identical shades to recover the exact flat brand palette (`K=1..12`), ignoring anti-aliased transition pixels so crisp multi-color logos are not misclassified as photos.
+- Merges near-identical shades to recover the exact flat brand palette (`K=1..12`), rescuing distinct small accents while skipping linear RGB anti-aliasing blends.
+- Routes crisp flat-palette marks to `logo` and smooth continuous gradients (such as modern app icons) to `illustration` so gradients are not color-banded.
 - Detects 1-2 color monochrome marks (including transparent 1-color icons) via `is_monochrome_logo`.
 
 ### Phase 2: Multi-strategy CV candidate generation
@@ -42,7 +44,7 @@ The default engine is **`auto`**: SvgBot runs every applicable tracing pass, sco
 |--------|----------|--------------|
 | **Auto** | Best overall accuracy | Runs every applicable pass below and ranks them with a kind-aware perceptual + parsimony objective. Default. |
 | **VTracer** | Photos, gradients, many colors | Direct color-region tracing with logo- or photo-specific parameter grids (`LOGO_GRID` / `DEFAULT_GRID`). |
-| **VTracer smooth** | Multi-color logos, icons, brand marks | Bicubic sub-pixel upsampling, exact discovered `K`-color Lab snap, neighborhood-constrained AA de-fringing (eliminates 3rd-color edge halos), and spline simplification (`LOGO_SMOOTH_GRID`). Skipped for photos. |
+| **VTracer smooth** | Multi-color logos, icons, brand marks | Bicubic sub-pixel upsampling, exact discovered `K`-color Lab snap, neighborhood-constrained AA de-fringing (eliminates 3rd-color edge halos while preserving narrow strokes and tiny highlights), and spline simplification (`LOGO_SMOOTH_GRID`). Skipped for photos. |
 | **VTracer mono** | 1-2 color brand marks and wordmarks | Exact 1-2 color sub-pixel trace (`LOGO_MONO_GRID`) that collapses anti-aliasing drift into clean minimal Bezier paths. Runs automatically on monochrome logos. |
 
 Each candidate is rasterized back to pixels (RGBA when the input has transparency) and scored with pure NumPy + OpenCV math (no PyTorch or GPU weights):
@@ -60,13 +62,33 @@ When the base SVG still has missed interior details, a bounded refinement loop (
 For logos and illustrations, a hybrid smoothing pass ensures smooth, minimal cubic Bezier paths:
 
 - **Supersample-retrace:** Uses discovered palette + bicubic sub-pixel AA de-fringing while preserving all `K` brand colors and transparency.
-- **Schneider Bezier refit:** Fallback that applies Chaikin smoothing, RDP simplification, turn-angle corner preservation, and least-squares cubic Bezier fitting.
+- **Schneider Bezier refit:** Fallback that applies Chaikin smoothing, RDP simplification, turn-angle corner preservation, and least-squares cubic Bezier fitting (automatically skipped on complex high-path SVGs above 300 paths to keep latency low).
 
-Skipped for `kind=photo` and configurable via `PATH_SMOOTHING_ENABLED`.
+Skipped for `kind=photo`, guarded by a tight max-regression threshold (`PATH_SMOOTHING_MAX_DELTA_LOGO=0.015`), and configurable via `PATH_SMOOTHING_ENABLED`.
 
 ### Phase 5: Fontless sanitize
 
 With `fontless=true` (default), `<text>` elements and font references are stripped so the output is pure portable vector geometry.
+
+---
+
+## Worker pool architecture
+
+Heavy vectorization never runs on the main FastAPI asyncio thread. `VectorizeWorkerPool` (`backend/app/services/worker_pool.py`) isolates HTTP request handling from CPU work using a two-stage pipeline:
+
+1. **Bounded job queue (`WORKER_MAX_QUEUE_SIZE=64`):** Decouples `POST /api/vectorize` from execution. When all workers and queue slots are saturated, new requests fail fast with HTTP `503 Service Unavailable` and `Retry-After: 5` (and x402 does not settle payment).
+2. **Dedicated worker threads (`svgbot-worker-0..N-1`):** Pull queued jobs off the main event loop and handle Stage 1 I/O (`image_url` downloads and image dimension validation). Default concurrency (`WORKER_MAX_WORKERS=0`) auto-sizes to `min(4, max(1, cpu_count - 1))`, keeping at least one CPU core free for HTTP endpoints (`/health`, `/api/estimate`, `/api/jobs/{id}`).
+3. **Child process isolation (`ProcessPoolExecutor`):** In the default `WORKER_EXECUTION_MODE=process` (`spawn`), Stage 2 CPU-intensive vectorization runs inside child OS processes with single-threaded OpenCV/BLAS (`cv2.setNumThreads(1)`, `OMP_NUM_THREADS=1`). This prevents GIL contention and CPU oversubscription while streaming live phase updates back via a multiprocessing queue (`svgbot-progress-relay`). Crashed worker processes are automatically recreated. Set `WORKER_EXECUTION_MODE=thread` to run Stage 2 directly on the worker threads in constrained environments.
+
+Live worker telemetry (`running`, `execution_mode`, `max_workers`, `worker_threads`, `active_jobs`, `queued_jobs`, `max_queue_size`, `completed_jobs`, `failed_jobs`) is exposed on `GET /health` under `"workers"`.
+
+```env
+# Worker pool settings in backend/.env
+WORKER_MAX_WORKERS=0              # 0 = auto: min(4, max(1, cpu_count - 1))
+WORKER_MAX_QUEUE_SIZE=64          # bounded queue depth (503 + Retry-After when full)
+WORKER_EXECUTION_MODE=process     # process (default, GIL-free) or thread
+WORKER_PROCESS_START_METHOD=spawn # spawn (default), forkserver, or fork
+```
 
 ---
 
@@ -160,28 +182,55 @@ docker compose up --build
 
 ---
 
-## Agent API (x402 / MPP)
+## Agent API (x402 + MPP) and dynamic complexity pricing
 
-**$0.50 per conversion** when payments are enabled. Full instructions: [docs/AGENT_API.md](docs/AGENT_API.md).
+Both **x402** (`x402[fastapi,evm]`) and **MPP** (`pympp>=0.35.0`) are bundled in `backend/requirements.txt` and `backend/Dockerfile` and can run **standalone or simultaneously** on `POST /api/vectorize`. When both are enabled, unpaid `402` responses advertise both `PAYMENT-REQUIRED` (x402) and `WWW-Authenticate: Payment ...` (MPP), and agents can pay with either protocol without interference. Full agent instructions: [docs/AGENT_API.md](docs/AGENT_API.md).
 
-| Discovery | Description |
-|-----------|-------------|
-| `GET /.well-known/agent-api` | Machine-readable workflow, pricing, x402/MPP steps |
-| `GET /.well-known/mpp-discovery` | Payment discovery document |
-| `GET /health` | Health and active payment protocol status |
+### Complexity pricing tiers
 
-Enable x402 in `backend/.env`:
+Pricing starts at **`$0.50` USD** (`PRICE_PER_CONVERSION_USD`) and scales dynamically with file complexity up to `X402_MAX_PRICE_USD` (default `$2.00`) for both x402 and MPP. Before challenging or verifying payment, SvgBot runs a fast (~3-6 ms on a 256 px thumbnail) deterministic complexity scorer over 6 factors: image kind (`logo` / `illustration` / `photo`), pixel resolution, CIELAB palette/gradient richness, edge density, encoded file size, and requested `quality` tier (`standard` vs. `high`).
+
+| Tier | Score range | Multiplier | Price (at `$0.50` base) | Typical inputs |
+|------|-------------|------------|-------------------------|----------------|
+| `simple` | `0.00 - 0.24` | `1.0x` | `$0.50` | Clean 1-4 color flat logos at standard quality |
+| `standard` | `0.25 - 0.49` | `1.5x` | `$0.75` | Detailed multi-color logos or high-quality mode |
+| `complex` | `0.50 - 0.74` | `2.0x` | `$1.00` | Smooth gradient illustrations, high-res artwork |
+| `ultra` | `0.75 - 1.00` | `3.0x` | `$1.50` | Dense high-resolution photos or ultra-detailed art |
+
+- **Free pre-quote:** Call `POST /api/estimate` with the same `file` and `quality` fields to preview the exact tier, score breakdown, and USD price before signing a payment.
+- **Transparent headers:** Both `402` challenges and `200` paid responses include `X-SvgBot-Complexity-Tier`, `X-SvgBot-Complexity-Score`, and `X-SvgBot-Price-USD` (exposed via CORS alongside `PAYMENT-REQUIRED`, `PAYMENT-RESPONSE`, `WWW-Authenticate`, and `Payment-Receipt`).
+- **Anti-underpayment protection:** Complexity is re-evaluated on every paid retry, so signing a cheap quote and swapping in a more complex file is rejected with HTTP `402` and never settled.
+- **Optional free web UI tier:** Set `PAYMENTS_FREE_WEB_UI=true` (with `WEB_UI_ALLOWED_ORIGINS` and `WEB_UI_FREE_RATE_LIMIT_PER_HOUR`, default `10`) to keep the browser UI free up to an hourly per-IP cap while agents pay on the API.
+- **Coinbase CDP mainnet auth:** Set `X402_CDP_API_KEY_ID` and `X402_CDP_API_KEY_SECRET` (with optional `cdp-sdk` installed) to authenticate automatically against `https://api.cdp.coinbase.com/platform/v2/x402` for Base mainnet (`eip155:8453`).
+
+Enable x402 and/or MPP in `backend/.env`:
 
 ```env
 PAYMENTS_ENABLED=true
 PRICE_PER_CONVERSION_USD=0.50
+
+# x402 (EVM USDC exact scheme)
 X402_ENABLED=true
 X402_EVM_ADDRESS=0x...
-X402_NETWORK=eip155:84532
+X402_NETWORK=eip155:84532                      # eip155:8453 for Base mainnet
 X402_FACILITATOR_URL=https://x402.org/facilitator
-```
+X402_FACILITATOR_API_KEY=                      # optional Bearer token
+X402_CDP_API_KEY_ID=                           # optional Coinbase CDP mainnet JWT auth
+X402_CDP_API_KEY_SECRET=
+X402_DYNAMIC_PRICING=true                      # false for flat base price
+X402_MAX_PRICE_USD=2.00
 
-`x402[fastapi,evm]` is included in `backend/requirements.txt` (and `backend/Dockerfile`). For MPP as well, install `backend/requirements-payments.txt`.
+# MPP (Tempo charge intent; runs alongside x402 or standalone)
+MPP_SECRET_KEY=                                # e.g. openssl rand -hex 32
+MPP_TEMPO_RECIPIENT=0x...
+MPP_TEMPO_CURRENCY=0x20c0000000000000000000000000000000000000
+MPP_TEMPO_CHAIN_ID=4217                        # 4217 mainnet, 42431 Moderato testnet
+
+# Optional: rate-limited free browser UI tier when PAYMENTS_ENABLED=true
+PAYMENTS_FREE_WEB_UI=false
+WEB_UI_ALLOWED_ORIGINS=https://svg.bot
+WEB_UI_FREE_RATE_LIMIT_PER_HOUR=10
+```
 
 ---
 
@@ -189,12 +238,13 @@ X402_FACILITATOR_URL=https://x402.org/facilitator
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/api/vectorize` | Start conversion (multipart: `file` or `image_url`, plus `quality`, `engine`, `fontless`). `engine` is one of `auto`, `vtracer`, `vtracer_smooth`, `vtracer_mono`. |
+| POST | `/api/estimate` | Free complexity estimator (multipart: `file` or `image_url`, `quality`). Returns tier, score, factor breakdown, and exact USD price. |
+| POST | `/api/vectorize` | Start conversion (multipart: `file` or `image_url`, plus `quality`, `engine`, `fontless`). `engine` is one of `auto`, `vtracer`, `vtracer_smooth`, `vtracer_mono`. Returns `503` with `Retry-After` if the worker queue is full. |
 | GET | `/api/jobs/{id}` | Job status + result metrics (`dino_score`, `lpips`, `engine`, `path_count`, `refine_passes`, `candidate_scores`, `decision`, `smoothing_method`). |
 | GET | `/api/jobs/{id}/svg` | Download SVG (`image/svg+xml`) |
-| GET | `/.well-known/agent-api` | Agent API instructions (JSON) |
-| GET | `/.well-known/mpp-discovery` | Payment discovery ($0.50/conversion) |
-| GET | `/health` | Health and payment readiness |
+| GET | `/.well-known/agent-api` | Agent API instructions and dynamic pricing schedule (JSON) |
+| GET | `/.well-known/mpp-discovery` | Payment discovery document |
+| GET | `/health` | Health, payment readiness (x402 + MPP), pricing tiers, and worker pool telemetry |
 
 ---
 

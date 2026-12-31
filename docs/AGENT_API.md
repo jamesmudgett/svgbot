@@ -37,27 +37,34 @@ X402_EVM_ADDRESS=0x...
 # Base Sepolia testnet (supported by https://x402.org/facilitator):
 X402_NETWORK=eip155:84532
 X402_FACILITATOR_URL=https://x402.org/facilitator
-# Optional Bearer token if using an authenticated facilitator (e.g. mainnet):
+# Optional Bearer token if using an authenticated facilitator:
 X402_FACILITATOR_API_KEY=
+# Optional Coinbase CDP mainnet facilitator (install cdp-sdk; auto-switches URL):
+X402_CDP_API_KEY_ID=
+X402_CDP_API_KEY_SECRET=
 X402_DYNAMIC_PRICING=true
 X402_MAX_PRICE_USD=2.00
+
+# MPP (Tempo charge intent; can run alongside x402 on the same endpoint)
+MPP_SECRET_KEY=your_64_char_hex_secret
+MPP_TEMPO_RECIPIENT=0x...
+MPP_TEMPO_CURRENCY=0x20c0000000000000000000000000000000000000
+MPP_TEMPO_CHAIN_ID=4217
+MPP_TEMPO_RPC_URL=
+MPP_REALM=svg.bot
+
+# Optional: keep browser web UI free (rate-limited per IP) while agents pay
+PAYMENTS_FREE_WEB_UI=false
+WEB_UI_ALLOWED_ORIGINS=https://svg.bot
+WEB_UI_FREE_RATE_LIMIT_PER_HOUR=10
 
 # Dedicated multi-thread + multi-process worker pool
 WORKER_MAX_WORKERS=0
 WORKER_MAX_QUEUE_SIZE=64
 WORKER_EXECUTION_MODE=process
-
-# MPP (Tempo), optional
-MPP_SECRET_KEY=sk_...
-MPP_TEMPO_RECIPIENT=0x...
-MPP_TEMPO_CURRENCY=0x20c0000000000000000000000000000000000000
 ```
 
-`x402[fastapi,evm]` is included in `backend/requirements.txt` (and `backend/requirements-payments.txt` also adds `pympp` for MPP):
-
-```bash
-pip install -r backend/requirements-payments.txt
-```
+Both `x402[fastapi,evm]` and `pympp>=0.35.0` are included in `backend/requirements.txt` and `backend/Dockerfile` out of the box (for Coinbase CDP mainnet JWT auth, also install `cdp-sdk`).
 
 Confirm readiness via `GET /health`: verify `"payments": true`, `"payment_protocols"` includes `"x402"`, and `"x402.configured"` is `true`. Note that `https://x402.org/facilitator` supports Base Sepolia (`eip155:84532`); for Base mainnet (`eip155:8453`), point `X402_FACILITATOR_URL` at a mainnet facilitator.
 
@@ -151,22 +158,24 @@ Use an [x402 client library](https://docs.x402.org) for your stack rather than h
 
 ## MPP (Machine Payments Protocol)
 
-SvgBot also supports **MPP Tempo charge** for one-shot API payments. When MPP is configured and the request was not already paid via x402, the server calls `mpp.charge(request, amount="0.50")` on `POST /api/vectorize`.
+SvgBot supports **MPP Tempo charge** (`pympp>=0.35.0`) standalone or **simultaneously alongside x402** on `POST /api/vectorize`, using the exact same dynamic complexity-based pricing tiers.
 
 ### Agent steps
 
-1. Read `GET /.well-known/mpp-discovery` to confirm `price_per_conversion_usd` and `payment_protocols`.
-2. Use the [MPP client SDK](https://mpp.dev/guides/one-time-payments) (`pympp`) or a Tempo-capable wallet to fund a **$0.50** charge intent.
-3. Send the same multipart `POST /api/vectorize` with MPP payment headers/credentials required by your client.
-4. If payment is missing or invalid, the API returns **402 Payment Required**.
+1. (Optional) Call `POST /api/estimate` with your file to preview the complexity tier and USD price.
+2. `POST /api/vectorize` without payment -> **402** with `WWW-Authenticate: Payment ...` challenge (when x402 is also enabled, the same `402` response advertises both `PAYMENT-REQUIRED` and `WWW-Authenticate`).
+3. Use [pympp](https://mpp.dev/guides/one-time-payments) or a Tempo-capable wallet to sign the Tempo charge credential for the advertised challenge amount.
+4. Retry the same multipart `POST /api/vectorize` with `Authorization: Payment ...`.
+5. On success: **200** + `{ "job_id": "..." }` and **`Payment-Receipt`** header.
 
 References: [MPP one-time payments](https://mpp.dev/guides/one-time-payments), [Tempo charge](https://mpp.dev/payment-methods/tempo/charge).
 
 ---
 
-## Unpaid mode (development)
+## Unpaid mode and optional free web UI
 
-When `PAYMENTS_ENABLED=false`, agents can call `POST /api/vectorize` without payment. Discovery lists `price_usd: "0"` and `payment_protocols: []`.
+- When `PAYMENTS_ENABLED=false`, agents can call `POST /api/vectorize` without payment. Discovery lists `price_usd: "0"` and `payment_protocols: []`.
+- When `PAYMENTS_ENABLED=true`, you can optionally set `PAYMENTS_FREE_WEB_UI=true` (plus `WEB_UI_ALLOWED_ORIGINS` and `WEB_UI_FREE_RATE_LIMIT_PER_HOUR`, default `10`) so human visitors on the official browser UI get a rate-limited free quota while automated agents still receive `402 Payment Required` (and once a browser IP exhausts its hourly quota, it also falls back to `402`).
 
 ---
 

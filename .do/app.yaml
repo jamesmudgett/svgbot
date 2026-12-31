@@ -78,7 +78,7 @@ services:
       - key: CORS_ORIGINS
         scope: RUN_TIME
         value: "*"
-      # Optional: enable x402 payments ($0.50 USDC per conversion)
+      # Optional: enable x402 and/or MPP payments (both can run simultaneously)
       # - key: X402_ENABLED
       #   scope: RUN_TIME
       #   value: "true"
@@ -91,6 +91,35 @@ services:
       # - key: X402_FACILITATOR_URL
       #   scope: RUN_TIME
       #   value: "https://x402.org/facilitator"
+      # - key: X402_DYNAMIC_PRICING
+      #   scope: RUN_TIME
+      #   value: "true"
+      # - key: X402_MAX_PRICE_USD
+      #   scope: RUN_TIME
+      #   value: "2.00"
+      # Optional: MPP (Tempo charge)
+      # - key: MPP_SECRET_KEY
+      #   scope: RUN_TIME
+      #   type: SECRET
+      # - key: MPP_TEMPO_RECIPIENT
+      #   scope: RUN_TIME
+      #   value: "0x..."
+      # - key: MPP_TEMPO_CURRENCY
+      #   scope: RUN_TIME
+      #   value: "0x20c0000000000000000000000000000000000000"
+      # - key: MPP_TEMPO_CHAIN_ID
+      #   scope: RUN_TIME
+      #   value: "4217"
+      # Optional: keep human browser UI free (rate-limited per IP) while agents pay
+      # - key: PAYMENTS_FREE_WEB_UI
+      #   scope: RUN_TIME
+      #   value: "true"
+      # - key: WEB_UI_ALLOWED_ORIGINS
+      #   scope: RUN_TIME
+      #   value: "https://svg.bot,https://www.svg.bot"
+      # - key: WEB_UI_FREE_RATE_LIMIT_PER_HOUR
+      #   scope: RUN_TIME
+      #   value: "10"
 
 static_sites:
   - name: web
