@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Maximize2, X } from "lucide-react";
-import type { JobMetrics, VectorizeSource } from "../api/client";
+import type { JobMetrics, JobResult, VectorizeSource } from "../api/client";
 import { useTranslate } from "../i18n";
 import BeforeAfterCompare from "./BeforeAfterCompare";
 import SvgPreview from "./SvgPreview";
 
-export function Preview({ source, svg }: { source: VectorizeSource; svg?: string }) {
+export function Preview({ source, result }: { source: VectorizeSource; result?: JobResult }) {
   const t = useTranslate();
   const [url, setUrl] = useState("");
   const [broken, setBroken] = useState(false);
@@ -22,14 +22,14 @@ export function Preview({ source, svg }: { source: VectorizeSource; svg?: string
   }, [source]);
 
   if (!url) return null;
-  if (broken && !svg) return <div className="preview">{t(source.kind === "file" ? "badFile" : "noPreview")}</div>;
+  if (broken && !result) return <div className="preview">{t(source.kind === "file" ? "badFile" : "noPreview")}</div>;
 
-  const media = !svg ? (
+  const media = !result ? (
     <img className="preview-media" src={url} alt={t("original")} onError={() => setBroken(true)} />
   ) : broken ? (
-    <SvgPreview svg={svg} />
+    <SvgPreview svg={result.svg} />
   ) : (
-    <BeforeAfterCompare beforeSrc={url} afterSvg={svg} />
+    <BeforeAfterCompare beforeSrc={url} afterSvg={result.svg} aspectRatio={result.width / result.height} />
   );
 
   return (
@@ -39,7 +39,7 @@ export function Preview({ source, svg }: { source: VectorizeSource; svg?: string
         setExpanded(true);
         dialog.current?.showModal();
       }}><Maximize2 size={18} /></button>
-      <dialog ref={dialog} aria-label={t(svg ? "compare" : "original")} onClose={() => setExpanded(false)}>
+      <dialog ref={dialog} aria-label={t(result ? "compare" : "original")} onClose={() => setExpanded(false)}>
         {expanded && media}
         <button className="icon-button" aria-label={t("close")} onClick={() => dialog.current?.close()}>
           <X size={20} />

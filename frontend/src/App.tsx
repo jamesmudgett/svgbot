@@ -43,19 +43,11 @@ function Header() {
   );
 }
 
-export default function App() {
-  const [language, setLanguage] = useState(initialLanguage);
+function Pages() {
   const { pathname } = useLocation();
   const service = useService();
-
-  useEffect(() => {
-    document.documentElement.lang = language;
-    localStorage.setItem("language", language);
-  }, [language]);
-
   return (
-    <LanguageContext.Provider value={language}>
-      <Header />
+    <>
       {/* Keep an in-flight job and its download while reading the docs. */}
       <main hidden={pathname !== "/"}>
         <HomePage service={service} />
@@ -66,6 +58,21 @@ export default function App() {
         <Route path="/terms" element={<TermsPage />} />
         <Route path="/privacy" element={<PrivacyPage />} />
       </Routes>
+    </>
+  );
+}
+
+export default function App() {
+  const [language, setLanguage] = useState(initialLanguage);
+  useEffect(() => {
+    document.documentElement.lang = language;
+    localStorage.setItem("language", language);
+  }, [language]);
+
+  return (
+    <LanguageContext.Provider value={language}>
+      <Header />
+      <Pages />
       <Footer language={language} onLanguage={setLanguage} />
     </LanguageContext.Provider>
   );

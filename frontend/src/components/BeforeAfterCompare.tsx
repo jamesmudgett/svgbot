@@ -5,11 +5,13 @@ import { useTranslate } from "../i18n";
 type Props = {
   beforeSrc: string;
   afterSvg: string;
+  aspectRatio: number;
 };
 
 export default function BeforeAfterCompare({
   beforeSrc,
   afterSvg,
+  aspectRatio,
 }: Props) {
   const t = useTranslate();
   const [position, setPosition] = useState(50);
@@ -58,6 +60,7 @@ export default function BeforeAfterCompare({
     <div
       ref={containerRef}
       className="before-after"
+      style={{ maxWidth: `${100 * aspectRatio}cqh` }}
       onPointerDown={onPointerDown}
       onClick={(event) => event.stopPropagation()}
       role="slider"

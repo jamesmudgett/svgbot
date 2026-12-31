@@ -205,13 +205,19 @@ button:not(:disabled):active, .button:active { transform: translateY(1px); }
   overflow-wrap: anywhere;
 }
 .notice svg { vertical-align: middle; }
+.notice button { display: inline; margin-left: 8px; padding: 0; font-size: inherit; background: none; border: 0; min-height: 0; box-shadow: none; text-decoration: underline; }
 
 /* Conversion and results */
+.editing { padding-top: 32px; }
+.editing .hero { margin-bottom: 24px; }
+.editing .hero h1 { font-size: 40px; }
+.editing .hero p { display: none; }
 .file-row { gap: 10px; padding: 0 4px 15px; }
 .file-row > svg { color: var(--green); }
 .file-row strong { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; font-size: 15px; }
 .file-row button, .icon-button { min-height: 36px; padding: 0 10px; margin-left: auto; font-size: 13px; }
 .preview, dialog {
+  container-type: size;
   background-color: #f5f7f5;
   background-image: repeating-conic-gradient(#e7ebe8 0 25%, transparent 0 50%);
   background-size: 24px 24px;
@@ -225,7 +231,7 @@ dialog::backdrop { background: #0b1614cf; }
 body:has(dialog[open]) { overflow: hidden; }
 .icon-button { position: absolute; top: 12px; right: 12px; z-index: 2; }
 .preview-media, .before-after-media { display: block; width: 100%; height: 100%; object-fit: contain; min-height: 0; }
-.before-after { width: 100%; height: 100%; position: relative; cursor: ew-resize; touch-action: none; user-select: none; }
+.before-after { width: 100%; height: 100%; margin: auto; position: relative; cursor: ew-resize; touch-action: none; user-select: none; }
 .before-after:focus-visible { outline-offset: -3px; }
 .before-after-media, .before-after-after { position: absolute; inset: 0; pointer-events: none; }
 .before-after-divider {
@@ -238,8 +244,8 @@ body:has(dialog[open]) { overflow: hidden; }
   place-items: center; box-shadow: 0 2px 8px #0003;
 }
 .before-after-label { position: absolute; bottom: 12px; color: white; background: #142e26cc; border-radius: 6px; padding: 4px 9px; font-size: 12px; }
-.before-after-label-before { left: 12px; }
-.before-after-label-after { right: 12px; }
+.before-after-label-before { right: max(50%, 100% - 80px); }
+.before-after-label-after { left: max(50%, 100% - 70px); }
 .controls { display: grid; grid-template-columns: 1fr 1.5fr auto; align-items: end; gap: 14px; margin: 16px 4px 0; }
 .controls label { font-size: 13px; font-weight: 650; position: relative; min-width: 0; }
 .controls select { width: 100%; appearance: none; padding: 0 33px 0 12px; font-weight: 550; margin-top: 6px; text-overflow: ellipsis; }
@@ -253,7 +259,7 @@ body:has(dialog[open]) { overflow: hidden; }
 .metrics summary { line-height: 48px; font-weight: 650; }
 .metrics dl { display: flex; gap: 14px 24px; flex-wrap: wrap; }
 .metrics dd { margin: 0; font-weight: 700; color: var(--ink); }
-.scroll-table { overflow-x: auto; margin: 12px 0; }
+.scroll-table { overflow-x: auto; margin: 12px 0; white-space: nowrap; }
 table { width: 100%; text-align: left; border-collapse: collapse; background-color: #fff; }
 td, th { padding: 10px 14px; border-bottom: 1px solid var(--line); }
 th, .winner { background: var(--mint); color: var(--green); font-weight: 700; }

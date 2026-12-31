@@ -20,6 +20,7 @@ export default function HomePage({ service }: { service: Service }) {
   const t = useTranslate();
   const picker = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
+  const [loadingExample, setLoadingExample] = useState(false);
   const [enteringUrl, setEnteringUrl] = useState(false);
   const [source, setSource] = useState<VectorizeSource | null>(null);
   const [quality, setQuality] = useState<QualityTier>("standard");
@@ -31,6 +32,7 @@ export default function HomePage({ service }: { service: Service }) {
   const [remaining, setRemaining] = useState<string | null>(null);
   const result = job?.result;
   const { health, usage, unavailable, unconfigured } = service;
+  const inputsDisabled = Boolean(unconfigured || loadingExample);
 
   useEffect(() => {
     setQuote(null);
@@ -49,7 +51,7 @@ export default function HomePage({ service }: { service: Service }) {
     setEnteringUrl(false);
   }
 
-  function useFile(file?: File) {
+  function chooseFile(file?: File) {
     if (!file) return;
     if (!file.type.startsWith("image/") || file.type === "image/svg+xml") {
       setError(new ApiError("badFile"));
@@ -61,13 +63,16 @@ export default function HomePage({ service }: { service: Service }) {
   }
 
   async function example(name: string) {
+    setLoadingExample(true);
     try {
       const response = await fetch(`/assets/${name}.png`);
       if (!response.ok) throw new Error();
       const blob = await response.blob();
-      useFile(new File([blob], `${name}.png`, { type: blob.type }));
+      chooseFile(new File([blob], `${name}.png`, { type: blob.type }));
     } catch {
       setError(new ApiError("exampleFailed"));
+    } finally {
+      setLoadingExample(false);
     }
   }
 
@@ -90,7 +95,7 @@ export default function HomePage({ service }: { service: Service }) {
   }
 
   return (
-    <div className="converter">
+    <div className={`converter${source ? " editing" : ""}`}>
       <div className="hero">
         <h1>
           {t("heading")}{" "}
@@ -107,11 +112,15 @@ export default function HomePage({ service }: { service: Service }) {
       <section className="workspace" aria-label={t("converter")}>
         {!source ? (
           <div className={`dropzone${dragging ? " dragging" : ""}`}
-            onDragOver={e => { e.preventDefault(); setDragging(true); }}
+            onDragOver={e => { e.preventDefault(); setDragging(!inputsDisabled); }}
             onDragLeave={e => {
               if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
             }}
-            onDrop={e => { e.preventDefault(); setDragging(false); useFile(e.dataTransfer.files[0]); }}>
+            onDrop={e => {
+              e.preventDefault();
+              setDragging(false);
+              if (!inputsDisabled) chooseFile(e.dataTransfer.files[0]);
+            }}>
             <img className="pictures" src="/assets/pictures.svg" alt="" draggable={false} />
             <h2>{t(dragging ? "release" : enteringUrl ? "paste" : "drop")}</h2>
             {enteringUrl ? (
@@ -122,20 +131,20 @@ export default function HomePage({ service }: { service: Service }) {
                 select({ kind: "url", url });
               }}>
                 <p>{t("direct")}</p>
-                <input autoFocus required type="url" name="url" placeholder="https://example.com/logo.png" aria-label={t("paste")} />
+                <input autoFocus required disabled={inputsDisabled} type="url" name="url" placeholder="https://example.com/logo.png" aria-label={t("paste")} />
                 <div className="actions">
                   <button type="button" onClick={() => select(null)}>{t("cancel")}</button>
-                  <button className="primary">{t("add")} <ArrowRight /></button>
+                  <button className="primary" disabled={inputsDisabled}>{t("add")} <ArrowRight /></button>
                 </div>
               </form>
             ) : (
               <>
                 <p>{t("formats")} <span className="dot">·</span> {t("size")}</p>
-                <input hidden type="file" ref={picker} accept="image/png,image/jpeg,image/webp,image/gif"
-                  onChange={e => { useFile(e.target.files?.[0]); e.target.value = ""; }} />
+                <input hidden type="file" ref={picker} disabled={inputsDisabled} accept="image/*"
+                  onChange={e => { chooseFile(e.target.files?.[0]); e.target.value = ""; }} />
                 <div className="actions">
-                  <button className="primary" onClick={() => picker.current?.click()}><Upload />{t("upload")}</button>
-                  <button onClick={() => { setEnteringUrl(true); setError(null); }}><Link2 />{t("fromUrl")}</button>
+                  <button className="primary" disabled={inputsDisabled} onClick={() => picker.current?.click()}><Upload />{t("upload")}</button>
+                  <button disabled={inputsDisabled} onClick={() => { setEnteringUrl(true); setError(null); }}><Link2 />{t("fromUrl")}</button>
                 </div>
               </>
             )}
@@ -149,7 +158,7 @@ export default function HomePage({ service }: { service: Service }) {
                 {result && t("newImage")} <X />
               </button>
             </div>
-            <Preview source={source} svg={result?.svg} />
+            <Preview source={source} result={result} />
             {result ? (
               <div className="output">
                 <a className="button primary" href={svgDownloadUrl(job.job_id)} download>
@@ -183,9 +192,10 @@ export default function HomePage({ service }: { service: Service }) {
 
         {(unavailable || error) && (
           <p className="notice" role="alert">
-            {error ? `${t(error.key)} ${error.message}` : unavailable}{" "}
+            {unavailable ?? (error && `${t(error.key)} ${error.message}`)}{" "}
             {(unconfigured || error?.key === "paymentRequired" || error?.key === "notReady") &&
               <Link to="/docs#payments">{t("payments")} <ArrowRight size={14} /></Link>}
+            {unavailable && <button onClick={() => { setError(null); void service.refresh(); }}>{t("refresh")}</button>}
           </p>
         )}
         <div className="workspace-foot">
@@ -193,7 +203,7 @@ export default function HomePage({ service }: { service: Service }) {
             <div className="examples">
               <span>{t("examples")}</span>
               {examples.map(name => (
-                <button key={name} title={t(name)} onClick={() => example(name)}>
+                <button key={name} title={t(name)} disabled={inputsDisabled} onClick={() => example(name)}>
                   <img src={`/assets/${name}.png`} alt={t(name)} />
                 </button>
               ))}

@@ -99,7 +99,7 @@ export default function DocsPage({ service }: { service: Service }) {
               <strong>{t("current")}:</strong> {unavailable ?? usage}
             </p>
           )}
-          <h3>{t(tiers?.length ? "configured" : "defaults")}</h3>
+          <h3>{t(health?.payments === false ? "inactive" : tiers?.length ? "configured" : "defaults")}</h3>
           <p>{t("tierInfo")}</p>
           <table>
             <thead><tr><th>{t("tier")}</th><th>{t("price")} (USD)</th></tr></thead>
