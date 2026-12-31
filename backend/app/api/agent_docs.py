@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from app.config import get_settings
 from app.models.schemas import (
@@ -18,21 +18,22 @@ router = APIRouter(tags=["agent"])
 
 
 def _base_url(request: Request) -> str:
+    billing = getattr(request.app.state, "aws_billing", None)
+    if billing:
+        return billing.endpoint.removesuffix("/api/vectorize")
     return str(request.base_url).rstrip("/")
 
 
-def _active_protocols(request: Request) -> list[str]:
+def active_protocols(request: Request) -> list[str]:
     settings = get_settings()
     if not settings.payments_enabled:
         return []
     status = getattr(request.app.state, "payment_status", None)
     if status:
-        protocols: list[str] = []
-        if status.get("mpp", {}).get("configured"):
-            protocols.append("mpp")
-        if status.get("x402", {}).get("configured"):
-            protocols.append("x402")
-        return protocols
+        return [
+            name for name in ("mpp", "x402", "aws_billing")
+            if status.get(name, {}).get("configured")
+        ]
     protocols = []
     if settings.mpp_secret_key and settings.mpp_tempo_recipient and settings.mpp_tempo_currency:
         protocols.append("mpp")
@@ -45,7 +46,7 @@ def build_discovery(request: Request) -> DiscoveryDocument:
     settings = get_settings()
     base = _base_url(request)
     price = settings.price_per_conversion_usd
-    protocols = _active_protocols(request)
+    protocols = active_protocols(request)
 
     return DiscoveryDocument(
         name=settings.app_name,
@@ -73,7 +74,7 @@ def build_agent_api(request: Request) -> AgentApiDocument:
     base = _base_url(request)
     price = settings.price_per_conversion_usd
     payments_on = settings.payments_enabled
-    protocols = _active_protocols(request)
+    protocols = active_protocols(request)
 
     mpp_info = None
     if payments_on and "mpp" in protocols:
@@ -140,6 +141,31 @@ def build_agent_api(request: Request) -> AgentApiDocument:
             ],
         }
 
+    aws_info = None
+    if "aws_billing" in protocols:
+        aws_info = {
+            "protocol": "x402",
+            "scheme": "exact",
+            "network": "aws:base",
+            "asset": "iso4217:USD",
+            "product_id": settings.aws_billing_product_id,
+            "endpoint": settings.aws_billing_endpoint,
+            "jwks": f"{base}/.well-known/jwks.json",
+            "payment_type": "AWS_BILLING_X402",
+            "payment_instrument_id": "aws.agentcorepayments.awsbilling.v1",
+            "dynamic_pricing": settings.x402_dynamic_pricing,
+            "base_price_usd": price,
+            "max_price_usd": settings.x402_max_price_usd,
+            "pricing_tiers": pricing_tiers_summary(settings),
+            "estimate_endpoint": f"{base}/api/estimate",
+            "client_docs": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/payments-process-payment.html",
+            "steps": [
+                "POST the conversion and decode PAYMENT-REQUIRED. Select the aws:base entry.",
+                "Pass it unchanged to AgentCore ProcessPayment as awsBillingX402.payload (version '2').",
+                "Retry the same conversion with PAYMENT-SIGNATURE containing the x402 v2 resource, accepted entry and payload.paymentToken. Include DPoP if bound.",
+            ],
+        }
+
     workflow = [
         f"GET {base}/health: confirm API is up and check active payment protocols.",
         f"GET {base}/.well-known/agent-api: read pricing and payment steps.",
@@ -147,7 +173,7 @@ def build_agent_api(request: Request) -> AgentApiDocument:
     if payments_on:
         workflow.append(
             f"POST {base}/api/estimate to preview the price. POST {base}/api/vectorize "
-            "(multipart) and retry with MPP or x402 for the exact amount in the 402 challenge."
+            "(multipart) and retry with one advertised payment method for the exact amount in the 402 challenge."
         )
     else:
         workflow.append(
@@ -173,6 +199,7 @@ def build_agent_api(request: Request) -> AgentApiDocument:
             agent_instructions_url=f"{base}/.well-known/agent-api",
             mpp=mpp_info,
             x402=x402_info,
+            aws_billing=aws_info,
         ),
         endpoints=[
             AgentApiEndpoint(
@@ -235,6 +262,14 @@ def build_agent_api(request: Request) -> AgentApiDocument:
         ],
         workflow=workflow,
     )
+
+
+@router.get("/.well-known/jwks.json")
+async def marketplace_signing_keys(request: Request):
+    billing = getattr(request.app.state, "aws_billing", None)
+    if not billing:
+        raise HTTPException(404, "AWS Billing is not configured")
+    return billing.jwks
 
 
 @router.get("/.well-known/mpp-discovery", response_model=DiscoveryDocument)

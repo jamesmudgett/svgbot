@@ -2,6 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from pydantic import SecretStr
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -111,6 +112,14 @@ class Settings(BaseSettings):
     # Dynamic complexity pricing scales base price up for both x402 and MPP
     x402_dynamic_pricing: bool = True
     x402_max_price_usd: str = DEFAULT_MAX_PRICE_USD
+
+    # AWS Marketplace Agentic Commerce (x402 fiat, independent of EVM)
+    aws_billing_enabled: bool = False
+    aws_billing_product_id: str = ""
+    aws_billing_endpoint: str = ""
+    aws_billing_key_id: str = ""
+    aws_billing_private_key: SecretStr = SecretStr("")
+    aws_billing_redis_url: SecretStr = SecretStr("")
 
     # Optional rate-limited free tier for browser users on the official web UI
     # (strictly off by default so PAYMENTS_ENABLED=true fails closed everywhere)

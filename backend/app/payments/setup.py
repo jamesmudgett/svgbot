@@ -1,4 +1,4 @@
-"""Wire x402 and MPP payment middleware when enabled.
+"""Wire x402 (USDC and AWS Billing) and MPP payment middleware when enabled.
 
 Supports running x402 alone, MPP alone, or both protocols simultaneously on
 ``POST /api/vectorize`` with shared deterministic complexity-based pricing,
@@ -13,21 +13,33 @@ import re
 import threading
 import time
 from collections import deque
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, get_args
 from urllib.parse import urlparse
 
 import anyio
 from fastapi import FastAPI, Request
+from fiat_extension_x402 import AgenticCommerceError
+from redis import RedisError
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp
 
-from app.config import Settings, get_settings
+from app.api.deps import parse_form_bool
+from app.config import EngineChoice, QualityTier, Settings, get_settings
+from app.payments.aws_billing import (
+    AwsBilling,
+    decode_header,
+    encode_header,
+    is_aws_payment,
+    request_reference,
+)
 from app.payments.pricing import (
     ComplexityQuote,
     estimate_complexity,
     pricing_tiers_summary,
 )
+from app.services.preprocess import ImageTooLargeError, validate_image_limits
 
 logger = logging.getLogger(__name__)
 
@@ -50,11 +62,40 @@ def _make_replay_receive(body: bytes):
     return _receive
 
 
+@dataclass(frozen=True)
+class _Inputs:
+    data: bytes | None = None
+    url: str = ""
+    quality: str = "standard"
+    engine: str = "auto"
+    fontless: bool = True
+    too_large: bool = False
+
+    def validate_for_billing(self, settings: Settings) -> Response | None:
+        """Reject invalid conversions before the buyer gets a payable AWS quote."""
+        if self.too_large or (self.data and len(self.data) > settings.max_upload_bytes):
+            return JSONResponse({"detail": "File too large"}, status_code=413)
+        if self.quality not in get_args(QualityTier) or self.engine not in get_args(EngineChoice):
+            return JSONResponse({"detail": "Invalid conversion options"}, status_code=422)
+        try:
+            if self.data is not None:
+                validate_image_limits(self.data, settings)
+            else:
+                url = urlparse(self.url)
+                if url.scheme not in ("http", "https") or not url.hostname:
+                    return JSONResponse({"detail": "Provide a file or image_url"}, status_code=400)
+        except ImageTooLargeError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=413)
+        except (OSError, ValueError):
+            return JSONResponse({"detail": "Invalid image"}, status_code=400)
+        return None
+
+
 async def _extract_vectorize_inputs(
     request: Request,
     *,
     max_bytes: int,
-) -> tuple[bytes | None, bool, str]:
+) -> _Inputs:
     """Read and parse multipart/form-data from ``request`` without consuming downstream body.
 
     Starlette's ``BaseHTTPMiddleware`` wraps ``request`` in ``_CachedRequest``,
@@ -65,48 +106,38 @@ async def _extract_vectorize_inputs(
     if content_length:
         try:
             if int(content_length) > max_bytes + (1024 * 1024):
-                return None, False, "standard"
+                return _Inputs(too_large=True)
         except ValueError:
             pass
 
     body = await request.body()
-    if not body or len(body) > max_bytes + (1024 * 1024):
-        return None, False, "standard"
+    if len(body) > max_bytes + (1024 * 1024):
+        return _Inputs(too_large=True)
 
     content_type = (request.headers.get("content-type") or "").lower()
     if (
         "multipart/form-data" not in content_type
         and "application/x-www-form-urlencoded" not in content_type
     ):
-        return None, False, "standard"
+        return _Inputs()
 
     tmp_request = Request(request.scope, receive=_make_replay_receive(body))
-    form = None
     try:
-        form = await tmp_request.form()
-        quality_raw = form.get("quality")
-        quality = str(quality_raw).strip() if quality_raw is not None else "standard"
-        image_url_raw = form.get("image_url")
-        has_url = bool(image_url_raw and str(image_url_raw).strip())
-
-        image_bytes: bytes | None = None
-        upload = form.get("file")
-        if upload is not None and hasattr(upload, "read"):
-            filename = getattr(upload, "filename", None)
-            if filename:
-                raw = await upload.read()
-                if raw:
-                    image_bytes = raw
-        return image_bytes, has_url, quality
-    except Exception as exc:
-        logger.debug("Payment pricing pre-parse skipped (%s)", exc)
-        return None, False, "standard"
-    finally:
-        if form is not None:
-            try:
-                await form.close()
-            except Exception:
-                pass
+        async with tmp_request.form() as form:
+            image_bytes: bytes | None = None
+            upload = form.get("file")
+            if upload is not None and getattr(upload, "filename", None):
+                image_bytes = await upload.read()
+            return _Inputs(
+                data=image_bytes,
+                url=str(form.get("image_url", "")).strip(),
+                quality=str(form.get("quality", "standard")),
+                engine=str(form.get("engine", "auto")),
+                fontless=parse_form_bool(form.get("fontless", "true")),
+            )
+    except Exception as exc:  # noqa: BLE001 - malformed multipart falls back to route validation
+        logger.debug("Payment pricing pre-parse skipped (%s)", type(exc).__name__)
+        return _Inputs()
 
 
 def _has_x402_credential(request: Request) -> bool:
@@ -218,10 +249,12 @@ class _PaymentMiddleware(BaseHTTPMiddleware):
         x402_server: Any | None = None,
         sync_facilitator_on_start: bool = True,
         mpp_engine: Any | None = None,
+        aws_billing: AwsBilling | None = None,
     ) -> None:
         super().__init__(app)
         self._settings = settings
         self._mpp = mpp_engine
+        self._aws = aws_billing
         self._x402_middleware = None
         self._web_ui_limiter = (
             _WebUiRateLimiter(max_per_hour=settings.web_ui_free_rate_limit_per_hour)
@@ -246,26 +279,36 @@ class _PaymentMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         if (
             request.method.upper() != "POST"
-            or request.url.path.rstrip("/") != _VECTORIZE_PATH
+            or request.url.path != _VECTORIZE_PATH
         ):
             return await call_next(request)
 
-        image_bytes, has_url, quality = await _extract_vectorize_inputs(
+        inputs = await _extract_vectorize_inputs(
             request, max_bytes=self._settings.max_upload_bytes
         )
+        has_x402 = _has_x402_credential(request)
+        has_mpp = _has_mpp_credential(request)
+        payment = decode_header(
+            request.headers.get("payment-signature") or request.headers.get("x-payment", "")
+        )
+        aws_retry = is_aws_payment(payment)
+        if aws_retry and (self._aws is None or has_mpp):
+            return JSONResponse({"detail": "Invalid payment method"}, status_code=402)
+        use_aws = self._aws is not None and (aws_retry or not (has_x402 or has_mpp))
+        if use_aws:
+            error = await anyio.to_thread.run_sync(inputs.validate_for_billing, self._settings)
+            if error is not None:
+                return error
         # Offload PIL/OpenCV thumbnail analysis off the main asyncio event loop.
         quote: ComplexityQuote = await anyio.to_thread.run_sync(
             lambda: estimate_complexity(
-                image_bytes,
-                quality=quality,
-                has_image_url=has_url,
+                inputs.data,
+                quality=inputs.quality,
+                has_image_url=bool(inputs.url),
                 settings=self._settings,
             )
         )
         request.state.complexity_quote = quote
-
-        has_x402 = _has_x402_credential(request)
-        has_mpp = _has_mpp_credential(request)
 
         # Optional rate-limited free tier for browser users on the official web UI.
         free_remaining: int | None = None
@@ -285,7 +328,9 @@ class _PaymentMiddleware(BaseHTTPMiddleware):
                 return self._attach_quote_headers(response, quote)
 
         # Route by credential when the client explicitly chose a protocol.
-        if has_mpp and self._mpp is not None:
+        if use_aws:
+            response = await self._handle_aws(request, call_next, quote, inputs, payment)
+        elif has_mpp and self._mpp is not None:
             response = await self._handle_mpp(request, call_next, quote)
         elif has_x402 and self._x402_middleware is not None:
             response = await self._x402_middleware(request, call_next)
@@ -299,9 +344,70 @@ class _PaymentMiddleware(BaseHTTPMiddleware):
         elif self._mpp is not None:
             response = await self._handle_mpp(request, call_next, quote)
         else:
-            response = await call_next(request)
+            response = JSONResponse({"detail": "Payment required"}, status_code=402)
 
         return self._attach_quote_headers(response, quote)
+
+    async def _handle_aws(
+        self, request: Request, call_next, quote: ComplexityQuote, inputs: _Inputs, payment: dict
+    ) -> Response:
+        """Never forward AWS credentials to an external USDC facilitator."""
+        assert self._aws is not None
+        aws = self._aws
+        reference = await anyio.to_thread.run_sync(
+            request_reference,
+            inputs.data, inputs.url, inputs.quality, inputs.engine, inputs.fontless
+        )
+        payment_id = None
+        try:
+            current = aws.requirements(quote.price_usd, reference)
+            if payment:
+                payment_id = await anyio.to_thread.run_sync(
+                    aws.verify, payment, current, request.headers.get("dpop", "")
+                )
+            else:
+                # Don't ask a buyer to pay when we cannot record the purchase.
+                await anyio.to_thread.run_sync(aws.store.ping)
+        except (AgenticCommerceError, RedisError, OSError) as exc:
+            logger.warning("AWS Billing unavailable (%s)", type(exc).__name__)
+            if payment or not (self._x402_middleware or self._mpp):
+                return JSONResponse({"detail": "AWS Billing unavailable"}, status_code=503)
+            current = None
+
+        if payment:
+            if not payment_id:
+                return JSONResponse({"detail": "Invalid or used AWS payment"}, status_code=402)
+            request.state.payment_verified_protocol = "aws_billing"
+            response = await call_next(request)
+            if response.status_code == 503 and response.headers.get("Retry-After"):
+                # The queue rejected the job. The buyer can retry this token.
+                try:
+                    await anyio.to_thread.run_sync(aws.release_unqueued, payment_id)
+                except (RedisError, OSError):
+                    logger.error("Unable to release unqueued AWS payment")
+            elif response.status_code < 300:
+                response.headers["PAYMENT-RESPONSE"] = encode_header(
+                    {"success": True, "network": "aws:base", "transaction": payment_id}
+                )
+            return response
+
+        # Merge both x402 options into one v2 challenge. Keep USDC first for
+        # existing clients and retain Tempo's separate authentication header.
+        if self._x402_middleware:
+            response = await self._x402_middleware(request, call_next)
+        else:
+            response = JSONResponse({"detail": "Payment required"}, status_code=402)
+        if response.status_code == 402:
+            if current:
+                challenge = decode_header(response.headers.get("PAYMENT-REQUIRED", ""))
+                challenge["x402Version"] = 2
+                challenge["resource"] = {"url": aws.endpoint, "mimeType": "application/json"}
+                challenge.setdefault("accepts", []).append(current)
+                response.headers["PAYMENT-REQUIRED"] = encode_header(challenge)
+                response.headers["Cache-Control"] = "no-store"
+            if self._mpp:
+                await self._append_mpp_challenge(request, response, quote)
+        return response
 
     async def _handle_mpp(
         self, request: Request, call_next, quote: ComplexityQuote
@@ -463,6 +569,12 @@ def configure_payments(
     status: dict[str, Any] = {
         "enabled": bool(settings.payments_enabled),
         "free_web_ui": bool(settings.payments_free_web_ui),
+        "aws_billing": {
+            "enabled": settings.aws_billing_enabled,
+            "configured": False,
+            "network": "aws:base",
+            "error": None,
+        },
         "mpp": {
             "configured": False,
             "recipient": settings.mpp_tempo_recipient or None,
@@ -490,11 +602,12 @@ def configure_payments(
         },
     }
     app.state.x402_configured = False
+    app.state.aws_billing = None
     app.state.mpp = None
     app.state.payment_status = status
 
     if not settings.payments_enabled:
-        if settings.x402_enabled or settings.mpp_secret_key:
+        if settings.x402_enabled or settings.mpp_secret_key or settings.aws_billing_enabled:
             logger.warning(
                 "Payment protocol configured but PAYMENTS_ENABLED=false; "
                 "set PAYMENTS_ENABLED=true to enforce payments"
@@ -515,7 +628,19 @@ def configure_payments(
         cdp_jwt_generator=cdp_jwt_generator,
     )
 
-    if x402_pair is not None or mpp_engine is not None:
+    if settings.aws_billing_enabled:
+        try:
+            app.state.aws_billing = AwsBilling(settings)
+            status["aws_billing"].update(
+                configured=True, product_id=settings.aws_billing_product_id,
+                endpoint=settings.aws_billing_endpoint,
+            )
+        except (AgenticCommerceError, RedisError, ValueError, TypeError, OSError) as exc:
+            # The exception could include key material or store credentials.
+            logger.error("AWS Billing setup failed (%s)", type(exc).__name__)
+            status["aws_billing"]["error"] = "Check AWS_BILLING_* settings"
+
+    if x402_pair is not None or mpp_engine is not None or app.state.aws_billing:
         x402_routes, x402_server = x402_pair if x402_pair is not None else (None, None)
         app.add_middleware(
             _PaymentMiddleware,
@@ -524,6 +649,7 @@ def configure_payments(
             x402_server=x402_server,
             sync_facilitator_on_start=bool(settings.x402_sync_facilitator_on_start),
             mpp_engine=mpp_engine,
+            aws_billing=app.state.aws_billing,
         )
 
     app.state.payment_status = status
