@@ -42,6 +42,26 @@ services:
       - key: CORS_ORIGINS
         scope: RUN_TIME
         value: "https://svg.bot,https://www.svg.bot"
+      # Optional AWS Marketplace Agentic Commerce. Set PAYMENTS_ENABLED=true
+      # and supply both secrets in App Platform. See docs/AGENT_API.md.
+      # - key: AWS_BILLING_ENABLED
+      #   scope: RUN_TIME
+      #   value: "true"
+      # - key: AWS_BILLING_ENDPOINT
+      #   scope: RUN_TIME
+      #   value: "https://api.svg.bot/api/vectorize"
+      # - key: AWS_BILLING_PRODUCT_ID
+      #   scope: RUN_TIME
+      #   value: "prod-..."
+      # - key: AWS_BILLING_KEY_ID
+      #   scope: RUN_TIME
+      #   value: "svgbot-1"
+      # - key: AWS_BILLING_PRIVATE_KEY
+      #   scope: RUN_TIME
+      #   type: SECRET
+      # - key: AWS_BILLING_REDIS_URL
+      #   scope: RUN_TIME
+      #   type: SECRET
       # Optional: enable x402 payments ($0.01-$0.02 USDC per conversion)
       # - key: X402_ENABLED
       #   scope: RUN_TIME

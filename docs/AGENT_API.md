@@ -1,4 +1,4 @@
-# SvgBot: Agent API (MPP / x402)
+# SvgBot: Agent API (AWS Billing, USDC and MPP)
 
 Instructions for autonomous agents paying **$0.01 - $0.02 USD per image conversion** and retrieving fontless SVG output.
 
@@ -8,6 +8,7 @@ Instructions for autonomous agents paying **$0.01 - $0.02 USD per image conversi
 |----------|-----|
 | Agent instructions (JSON) | `GET /.well-known/agent-api` |
 | MPP / x402 discovery | `GET /.well-known/mpp-discovery` |
+| AWS Marketplace quote-signing public key (when configured) | `GET /.well-known/jwks.json` |
 | Health and payment readiness | `GET /health` |
 
 Replace `https://your-host` with your deployed API base URL (e.g. `http://127.0.0.1:8000` in development).
@@ -23,7 +24,7 @@ Replace `https://your-host` with your deployed API base URL (e.g. `http://127.0.
 - Call **`POST /api/estimate`** (free) with the same `file` and `quality` fields to preview the exact tier, score breakdown, and USD price before signing.
 - Every `POST /api/vectorize` response (both `402` challenges and `200` paid responses) also includes `X-SvgBot-Complexity-Tier`, `X-SvgBot-Complexity-Score`, and `X-SvgBot-Price-USD` headers.
 - Poll and download endpoints are **free** after the job is created.
-- Invalid requests (such as 400 missing file, 413 oversized photo, or 503 worker queue full) are not settled.
+- EVM payments do not settle on HTTP errors. AWS Marketplace charges when it issues a payment token, before the paid retry. See [AWS Billing](#aws-billing) for retry behavior.
 
 ## Enable payments (server operator)
 
@@ -66,7 +67,53 @@ WORKER_EXECUTION_MODE=process
 
 Both `x402[fastapi,evm]` and `pympp>=0.35.0` are included in `backend/requirements.txt` and `backend/Dockerfile` out of the box (for Coinbase CDP mainnet JWT auth, also install `cdp-sdk`).
 
-Confirm readiness via `GET /health`: verify `"payments": true`, `"payment_protocols"` includes `"x402"`, and `"x402.configured"` is `true`. Note that `https://x402.org/facilitator` supports Base Sepolia (`eip155:84532`); for Base mainnet (`eip155:8453`), point `X402_FACILITATOR_URL` at a mainnet facilitator.
+For EVM, confirm readiness via `GET /health`: verify `"payments": true`, `"payment_protocols"` includes `"x402"`, and `"x402.configured"` is `true`. Note that `https://x402.org/facilitator` supports Base Sepolia (`eip155:84532`); for Base mainnet (`eip155:8453`), point `X402_FACILITATOR_URL` at a mainnet facilitator.
+
+## AWS Billing
+
+Agents can pay per conversion on their AWS bill using [AgentCore payments](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/payments-process-payment.html). This is an x402 v2 **fiat** option (`aws:base`, `iso4217:USD`), independent of the EVM `X402_ENABLED` switch. No wallet, AWS access keys or metering calls are needed on the SvgBot server.
+
+### Seller setup on DigitalOcean
+
+1. Register as an AWS Marketplace seller and create a [SaaS API-based agent tool product with Agentic Commerce access](https://docs.aws.amazon.com/marketplace/latest/userguide/agentic-commerce-products.html). Keep visibility limited for testing. Copy the `prod-...` product ID.
+2. Generate a dedicated P-384 signing key in a secure environment, for example `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:secp384r1 -out /secure/path/quote.pem`. Store the PEM as an encrypted App Platform runtime secret. Never commit it. All replicas must use the same key and key ID.
+3. Use a persistent, shared Redis or Valkey instance with TLS and `noeviction`. Set its `rediss://` connection URL as a runtime secret. Allow `PING`, `SET` and `DEL` for `svgbot:aws:*`. Losing replay records can allow a paid request to run twice. Do not flush the store during deployments.
+4. Configure the API component (see [.do/app.api.yaml](../.do/app.api.yaml)). The two payment switches must both be true. `PAYMENTS_ENABLED` also affects the browser UI, so configure the optional free tier first if needed.
+
+```env
+PAYMENTS_ENABLED=true
+AWS_BILLING_ENABLED=true
+AWS_BILLING_ENDPOINT=https://api.svg.bot/api/vectorize
+AWS_BILLING_PRODUCT_ID=prod-example123
+AWS_BILLING_KEY_ID=svgbot-1
+# Runtime secrets: AWS_BILLING_PRIVATE_KEY (PEM, real or escaped newlines)
+# and AWS_BILLING_REDIS_URL (rediss://...).
+```
+
+5. Register that exact HTTPS endpoint, an estimated price of `0.01 to 0.02` USD for the default tiers, and `https://api.svg.bot/.well-known/jwks.json` as the [public key source](https://docs.aws.amazon.com/marketplace/latest/userguide/agentic-commerce-signing-key.html). Use your own hostname for both URLs. Serve the JWKS directly without redirects. Allow outbound HTTPS to `agenticcommerce-marketplace.us-east-1.api.aws` for AWS public keys. Rate-limit the endpoint at ingress and preserve payment and DPoP headers without logging them.
+6. Verify `/health` lists `aws_billing` as configured, then check a valid unpaid conversion returns an `aws:base` option. Configuration alone does not prove store connectivity or Marketplace approval. Test a purchase with an allowlisted buyer before publishing. A real `ProcessPayment` call can incur charges.
+
+The backend uses the [AWS seller SDK](https://pypi.org/project/fiat-extension-for-x402/). Quotes expire after five minutes and bind the product, endpoint, price, file contents or URL, and conversion options. For URLs, the remote bytes are fetched only when the job runs. AWS verifies the seller signature; SvgBot checks AWS's signed token, the embedded quote and any DPoP binding. Each verified payment ID and proof ID is claimed atomically across replicas. Only the active seller key is served, so drain outstanding quotes before rotating keys.
+
+### Agent checkout
+
+1. Submit `POST /api/vectorize`. Base64-decode the `PAYMENT-REQUIRED` header as JSON. From `accepts`, select the entry with `network: "aws:base"` and check its decimal USD `amount`. Do not assume it is first.
+2. With an AWS Billing connector and payment session, call AgentCore `ProcessPayment` with `paymentType: "AWS_BILLING_X402"`, `paymentInstrumentId: "aws.agentcorepayments.awsbilling.v1"` and `paymentInput.awsBillingX402: {"version":"2","payload":<unchanged entry>}`. Use the same `clientToken` for retries of that purchase.
+3. Retry the same conversion before both tokens expire. Send `PAYMENT-SIGNATURE` as standard base64 of the following JSON (Python example):
+
+```python
+payment = {
+    "x402Version": 2,
+    "resource": required["resource"],
+    "accepted": entry,
+    "payload": {"paymentToken": result["paymentOutput"]["awsBillingX402"]["paymentToken"]},
+}
+headers = {"PAYMENT-SIGNATURE": base64.b64encode(json.dumps(payment).encode()).decode()}
+```
+
+If you supplied `options.dpopJwk`, include a fresh `DPoP` proof for the token, POST method and exact public URL on each attempt. Success returns a `job_id` and a `PAYMENT-RESPONSE` receipt. Poll and download normally. If the queue returns `503` with `Retry-After`, retry the same token with a fresh proof, without buying again. Reused, expired or mismatched payments return `402`. A failed job does not automatically refund a Marketplace charge.
+
+For offline testing, run `python -m pytest tests/unit/test_aws_billing.py` from `backend/`. Set `TEST_REDIS_URL` to an isolated Redis instance to include the cross-replica redemption test. Tests generate temporary keys and do not contact AWS.
 
 ## Workflow (all agents)
 
@@ -117,13 +164,13 @@ Confirm readiness via `GET /health`: verify `"payments": true`, `"payment_protoc
 
 ---
 
-## x402 (HTTP 402 Payment Required)
+## x402 USDC (HTTP 402 Payment Required)
 
 When `PAYMENTS_ENABLED=true` and `X402_ENABLED=true`, **x402 middleware** protects `POST /api/vectorize` starting at **$0.01** up to **$0.02** (exact USDC scheme on the configured EVM network).
 
 ### Agent steps
 
-1. `POST /api/vectorize` **without** payment -> **402** with `PAYMENT-REQUIRED` header (Base64 JSON: scheme, amount in atomic USDC units, `payTo`, network, asset).
+1. `POST /api/vectorize` **without** payment -> **402** with `PAYMENT-REQUIRED` header. Decode the Base64 JSON and select the EVM entry in `accepts` (scheme, amount in atomic USDC units, `payTo`, network, asset).
 2. Sign the payment payload (USDC **exact** scheme) for the advertised chain and recipient.
 3. **Retry** the identical multipart request with header **`PAYMENT-SIGNATURE`** (Base64 signed payload).
 4. On success: **200** + `{ "job_id": "..." }` and **`PAYMENT-RESPONSE`** header with settlement info.
