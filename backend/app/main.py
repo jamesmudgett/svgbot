@@ -43,6 +43,12 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     )
 
 
+# Register payment middleware BEFORE CORSMiddleware. FastAPI/Starlette runs
+# middleware in LIFO order, so CORSMiddleware must be outermost to attach
+# Access-Control-Allow-Origin and expose PAYMENT-REQUIRED / PAYMENT-RESPONSE
+# headers on HTTP 402 responses too.
+configure_payments(app)
+
 origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
@@ -51,9 +57,12 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=[
+        "PAYMENT-REQUIRED",
+        "PAYMENT-RESPONSE",
+        "X-PAYMENT-RESPONSE",
+    ],
 )
-
-configure_payments(app)
 
 app.include_router(discovery_router)
 app.include_router(jobs_router)

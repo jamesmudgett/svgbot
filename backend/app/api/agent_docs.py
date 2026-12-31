@@ -1,4 +1,4 @@
-"""Machine-readable agent API instructions and MPP discovery helpers."""
+"""Machine-readable agent API instructions and MPP / x402 discovery helpers."""
 
 from __future__ import annotations
 
@@ -20,15 +20,35 @@ def _base_url(request: Request) -> str:
     return str(request.base_url).rstrip("/")
 
 
+def _active_protocols(request: Request) -> list[str]:
+    settings = get_settings()
+    if not settings.payments_enabled:
+        return []
+    status = getattr(request.app.state, "payment_status", None)
+    if status:
+        protocols: list[str] = []
+        if status.get("mpp", {}).get("configured"):
+            protocols.append("mpp")
+        if status.get("x402", {}).get("configured"):
+            protocols.append("x402")
+        return protocols
+    protocols = []
+    if settings.mpp_secret_key and settings.mpp_tempo_recipient and settings.mpp_tempo_currency:
+        protocols.append("mpp")
+    if settings.x402_enabled and settings.x402_evm_address:
+        protocols.append("x402")
+    return protocols
+
+
 def build_discovery(request: Request) -> DiscoveryDocument:
     settings = get_settings()
     base = _base_url(request)
     price = settings.price_per_conversion_usd
-    protocols = ["mpp", "x402"] if settings.payments_enabled else []
+    protocols = _active_protocols(request)
 
     return DiscoveryDocument(
         name=settings.app_name,
-        version="0.1.0",
+        version="0.2.0",
         description="High-quality image to fontless SVG conversion for humans and agents.",
         price_per_conversion_usd=price,
         documentation_url=f"{base}/.well-known/agent-api",
@@ -52,9 +72,10 @@ def build_agent_api(request: Request) -> AgentApiDocument:
     base = _base_url(request)
     price = settings.price_per_conversion_usd
     payments_on = settings.payments_enabled
+    protocols = _active_protocols(request)
 
     mpp_info = None
-    if payments_on and settings.mpp_secret_key:
+    if payments_on and "mpp" in protocols:
         mpp_info = {
             "method": "tempo",
             "intent": "charge",
@@ -72,7 +93,7 @@ def build_agent_api(request: Request) -> AgentApiDocument:
         }
 
     x402_info = None
-    if payments_on and settings.x402_enabled and settings.x402_evm_address:
+    if payments_on and "x402" in protocols:
         x402_info = {
             "scheme": "exact",
             "amount_usd": price,
@@ -87,40 +108,36 @@ def build_agent_api(request: Request) -> AgentApiDocument:
                 "confirmation": "PAYMENT-RESPONSE",
             },
             "steps": [
-                f"POST {base}/api/vectorize without payment → HTTP 402 with PAYMENT-REQUIRED (amount {price} USD).",
+                f"POST {base}/api/vectorize without payment -> HTTP 402 with PAYMENT-REQUIRED (amount {price} USD).",
                 "Sign a USDC (exact scheme) payment for the advertised network and pay_to address.",
                 "Retry the same multipart POST with PAYMENT-SIGNATURE header containing the signed payload.",
                 "On success you receive 200 and job_id; poll GET /api/jobs/{job_id}.",
             ],
         }
 
-    protocols: list[str] = []
-    if mpp_info:
-        protocols.append("mpp")
-    if x402_info:
-        protocols.append("x402")
-
     workflow = [
-        f"GET {base}/health — confirm API is up (optional: starvector availability).",
-        f"GET {base}/.well-known/agent-api — read pricing and payment steps.",
+        f"GET {base}/health: confirm API is up and check active payment protocols.",
+        f"GET {base}/.well-known/agent-api: read pricing and payment steps.",
     ]
     if payments_on:
         workflow.append(
             f"Pay {price} USD via MPP (Tempo) or x402, then POST {base}/api/vectorize (multipart)."
         )
     else:
-        workflow.append(f"POST {base}/api/vectorize (multipart) — no payment when PAYMENTS_ENABLED=false.")
+        workflow.append(
+            f"POST {base}/api/vectorize (multipart): no payment required when PAYMENTS_ENABLED=false."
+        )
     workflow.extend(
         [
-            f"Poll GET {base}/api/jobs/{{job_id}} every 1–2s until status is completed or failed.",
-            f"GET {base}/api/jobs/{{job_id}}/svg — download SVG attachment.",
+            f"Poll GET {base}/api/jobs/{{job_id}} every 1-2s until status is completed or failed.",
+            f"GET {base}/api/jobs/{{job_id}}/svg: download SVG attachment.",
         ]
     )
 
     return AgentApiDocument(
         service=settings.app_name,
-        version="0.1.0",
-        description="Image → fontless SVG for autonomous agents (StarVector + VTracer).",
+        version="0.2.0",
+        description="Image to fontless SVG for autonomous agents (CV + VTracer + optional StarVector).",
         base_url=base,
         payment=AgentApiPaymentInfo(
             enabled=payments_on,
@@ -137,7 +154,7 @@ def build_agent_api(request: Request) -> AgentApiDocument:
                 path="/health",
                 price_usd="0",
                 payment_required=False,
-                description="Liveness and engine availability.",
+                description="Liveness, payment readiness, and engine availability.",
             ),
             AgentApiEndpoint(
                 method="GET",
@@ -151,7 +168,7 @@ def build_agent_api(request: Request) -> AgentApiDocument:
                 path="/.well-known/agent-api",
                 price_usd="0",
                 payment_required=False,
-                description="This document — full agent workflow and payment instructions.",
+                description="Full agent workflow and payment instructions.",
             ),
             AgentApiEndpoint(
                 method="POST",
@@ -159,8 +176,8 @@ def build_agent_api(request: Request) -> AgentApiDocument:
                 price_usd=price if payments_on else "0",
                 payment_required=payments_on,
                 description=(
-                    "Start conversion. Multipart fields: file (image), quality (standard|high), "
-                    "engine (auto|starvector|vtracer|vtracer_smooth, default auto), "
+                    "Start conversion. Multipart fields: file (or image_url), quality (standard|high), "
+                    "engine (auto|starvector|vtracer|vtracer_smooth|vtracer_mono, default auto), "
                     "fontless (true|false). Returns { job_id }."
                 ),
             ),
