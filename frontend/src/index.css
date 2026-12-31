@@ -275,6 +275,12 @@ th, .winner { background: var(--mint); color: var(--green); font-weight: 700; }
   .usage { margin: 0; }
   .controls { grid-template-columns: 1fr 1.3fr; }
   .controls button { grid-column: 1/-1; }
+  .metrics { width: 100%; }
+  .metrics thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden; }
+  .metrics tr { display: grid; grid-template-columns: repeat(4, 1fr); }
+  .metrics td { padding: 7px 4px; }
+  .metrics td:first-child { grid-column: 1/-1; font-weight: 700; border: none; }
+  .metrics td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; font-weight: 500; }
   .hero p { font-size: 16px; }
   .site-footer { font-size: 12px; gap: 16px; flex-wrap: wrap; }
   .site-footer nav { gap: 16px; }

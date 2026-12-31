@@ -32,7 +32,7 @@ export default function HomePage({ service }: { service: Service }) {
   const [remaining, setRemaining] = useState<string | null>(null);
   const result = job?.result;
   const { health, usage, unavailable, unconfigured } = service;
-  const inputsDisabled = Boolean(unconfigured || loadingExample);
+  const inputsDisabled = Boolean(unavailable || loadingExample);
 
   useEffect(() => {
     setQuote(null);
@@ -77,7 +77,7 @@ export default function HomePage({ service }: { service: Service }) {
   }
 
   async function convert() {
-    if (!source || busy || unconfigured) return;
+    if (!source || busy || unavailable) return;
     setBusy(true);
     setError(null);
     setJob(null);
@@ -126,6 +126,7 @@ export default function HomePage({ service }: { service: Service }) {
             {enteringUrl ? (
               <form className="url-form" onSubmit={e => {
                 e.preventDefault();
+                if (inputsDisabled) return;
                 const url = String(new FormData(e.currentTarget).get("url")).trim();
                 if (!/^https?:\/\//i.test(url)) return setError(new ApiError("badLink"));
                 select({ kind: "url", url });
@@ -181,7 +182,7 @@ export default function HomePage({ service }: { service: Service }) {
                   </select>
                   <ChevronDown />
                 </label>
-                <button className="primary" disabled={busy || unconfigured} onClick={convert}>
+                <button className="primary" disabled={busy || Boolean(unavailable)} onClick={convert}>
                   {busy ? <><LoaderCircle className="spin" />{t("busy")}</> : <>{t("convert")}<ArrowRight /></>}
                 </button>
               </div>

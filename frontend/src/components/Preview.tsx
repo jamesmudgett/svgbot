@@ -72,8 +72,11 @@ export function ConversionDetails({ metrics: m }: { metrics: JobMetrics }) {
             <thead><tr><th>{t("engine")}</th><th>DinoScore</th><th>LPIPS</th><th>{t("mean")}</th><th>{t("tried")}</th></tr></thead>
             <tbody>{m.candidate_scores.map(c => (
               <tr key={c.engine} className={c.selected ? "winner" : undefined}>
-                <td>{c.engine}{c.selected && " ✓"}</td><td>{c.dino.toFixed(3)}</td>
-                <td>{c.lpips.toFixed(3)}</td><td>{c.mean.toFixed(3)}</td><td>{c.tried}</td>
+                <td>{c.engine}{c.selected && " ✓"}</td>
+                <td data-label="DinoScore">{c.dino.toFixed(3)}</td>
+                <td data-label="LPIPS">{c.lpips.toFixed(3)}</td>
+                <td data-label={t("mean")}>{c.mean.toFixed(3)}</td>
+                <td data-label={t("tried")}>{c.tried}</td>
               </tr>
             ))}</tbody>
           </table>
