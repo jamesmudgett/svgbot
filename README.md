@@ -188,26 +188,26 @@ Both **x402** (`x402[fastapi,evm]`) and **MPP** (`pympp>=0.35.0`) are bundled in
 
 ### Complexity pricing tiers
 
-Pricing starts at **`$0.50` USD** (`PRICE_PER_CONVERSION_USD`) and scales dynamically with file complexity up to `X402_MAX_PRICE_USD` (default `$2.00`) for both x402 and MPP. Before challenging or verifying payment, SvgBot runs a fast (~3-6 ms on a 256 px thumbnail) deterministic complexity scorer over 6 factors: image kind (`logo` / `illustration` / `photo`), pixel resolution, CIELAB palette/gradient richness, edge density, encoded file size, and requested `quality` tier (`standard` vs. `high`).
+Pricing starts at **`$0.01` USD** (`PRICE_PER_CONVERSION_USD`) and scales dynamically with file complexity up to `X402_MAX_PRICE_USD` (default `$0.02`) for both x402 and MPP, preserving 3-decimal USDC sub-cent steps (`$0.01`, `$0.015`, `$0.02`). Before challenging or verifying payment, SvgBot runs a fast (~3-6 ms on a 256 px thumbnail) deterministic complexity scorer over 6 factors: image kind (`logo` / `illustration` / `photo`), pixel resolution, CIELAB palette/gradient richness, edge density, encoded file size, and requested `quality` tier (`standard` vs. `high`).
 
-| Tier | Score range | Multiplier | Price (at `$0.50` base) | Typical inputs |
-|------|-------------|------------|-------------------------|----------------|
-| `simple` | `0.00 - 0.24` | `1.0x` | `$0.50` | Clean 1-4 color flat logos at standard quality |
-| `standard` | `0.25 - 0.49` | `1.5x` | `$0.75` | Detailed multi-color logos or high-quality mode |
-| `complex` | `0.50 - 0.74` | `2.0x` | `$1.00` | Smooth gradient illustrations, high-res artwork |
-| `ultra` | `0.75 - 1.00` | `3.0x` | `$1.50` | Dense high-resolution photos or ultra-detailed art |
+| Tier | Score range | Multiplier | Price (at `$0.01` base, `$0.02` cap) | Typical inputs |
+|------|-------------|------------|--------------------------------------|----------------|
+| `simple` | `0.00 - 0.24` | `1.0x` | `$0.01` | Clean 1-4 color flat logos at standard quality |
+| `standard` | `0.25 - 0.49` | `1.5x` | `$0.015` | Detailed multi-color logos or high-quality mode |
+| `complex` | `0.50 - 0.74` | `2.0x` | `$0.02` | Smooth gradient illustrations, high-res artwork |
+| `ultra` | `0.75 - 1.00` | `3.0x` (capped) | `$0.02` | Dense high-resolution photos or ultra-detailed art |
 
 - **Free pre-quote:** Call `POST /api/estimate` with the same `file` and `quality` fields to preview the exact tier, score breakdown, and USD price before signing a payment.
 - **Transparent headers:** Both `402` challenges and `200` paid responses include `X-SvgBot-Complexity-Tier`, `X-SvgBot-Complexity-Score`, and `X-SvgBot-Price-USD` (exposed via CORS alongside `PAYMENT-REQUIRED`, `PAYMENT-RESPONSE`, `WWW-Authenticate`, and `Payment-Receipt`).
 - **Anti-underpayment protection:** Complexity is re-evaluated on every paid retry, so signing a cheap quote and swapping in a more complex file is rejected with HTTP `402` and never settled.
-- **Optional free web UI tier:** Set `PAYMENTS_FREE_WEB_UI=true` (with `WEB_UI_ALLOWED_ORIGINS` and `WEB_UI_FREE_RATE_LIMIT_PER_HOUR`, default `10`) to keep the browser UI free up to an hourly per-IP cap while agents pay on the API.
+- **Optional free web UI tier:** Set `PAYMENTS_FREE_WEB_UI=true` (with `WEB_UI_ALLOWED_ORIGINS` and `WEB_UI_FREE_RATE_LIMIT_PER_HOUR`, default `3`) to keep the browser UI free up to an hourly per-IP cap while agents pay on the API.
 - **Coinbase CDP mainnet auth:** Set `X402_CDP_API_KEY_ID` and `X402_CDP_API_KEY_SECRET` (with optional `cdp-sdk` installed) to authenticate automatically against `https://api.cdp.coinbase.com/platform/v2/x402` for Base mainnet (`eip155:8453`).
 
 Enable x402 and/or MPP in `backend/.env`:
 
 ```env
 PAYMENTS_ENABLED=true
-PRICE_PER_CONVERSION_USD=0.50
+PRICE_PER_CONVERSION_USD=0.01
 
 # x402 (EVM USDC exact scheme)
 X402_ENABLED=true
@@ -218,7 +218,7 @@ X402_FACILITATOR_API_KEY=                      # optional Bearer token
 X402_CDP_API_KEY_ID=                           # optional Coinbase CDP mainnet JWT auth
 X402_CDP_API_KEY_SECRET=
 X402_DYNAMIC_PRICING=true                      # false for flat base price
-X402_MAX_PRICE_USD=2.00
+X402_MAX_PRICE_USD=0.02
 
 # MPP (Tempo charge intent; runs alongside x402 or standalone)
 MPP_SECRET_KEY=                                # e.g. openssl rand -hex 32
@@ -229,7 +229,7 @@ MPP_TEMPO_CHAIN_ID=4217                        # 4217 mainnet, 42431 Moderato te
 # Optional: rate-limited free browser UI tier when PAYMENTS_ENABLED=true
 PAYMENTS_FREE_WEB_UI=false
 WEB_UI_ALLOWED_ORIGINS=https://svg.bot
-WEB_UI_FREE_RATE_LIMIT_PER_HOUR=10
+WEB_UI_FREE_RATE_LIMIT_PER_HOUR=3
 ```
 
 ---

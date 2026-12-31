@@ -362,7 +362,7 @@ class _PaymentMiddleware(BaseHTTPMiddleware):
 def _format_usd_price(raw_price: str) -> str:
     cleaned = str(raw_price).strip()
     if not cleaned:
-        return "$0.50"
+        return "$0.01"
     if cleaned.startswith("$"):
         return cleaned
     return f"${cleaned}"

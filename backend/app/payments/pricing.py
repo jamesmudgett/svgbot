@@ -31,7 +31,7 @@ TIER_THRESHOLDS: tuple[tuple[float, ComplexityTier, Decimal], ...] = (
     (1.01, "ultra", Decimal("3.0")),
 )
 
-_CENTS = Decimal("0.01")
+_MILLIS = Decimal("0.001")
 _THUMB_MAX_DIM = 256
 
 
@@ -58,8 +58,15 @@ class ComplexityQuote:
         return asdict(self)
 
 
-def parse_usd(raw: str | float | Decimal | None, *, default: str = "0.50") -> Decimal:
-    """Parse a USD string such as ``'$0.50'`` or ``'0.50'`` into a quantized Decimal."""
+def format_usd(val: Decimal) -> str:
+    """Format a USD Decimal with 2 decimals for whole cents, or 3 decimals for sub-cent prices."""
+    q = val.quantize(_MILLIS, rounding=ROUND_HALF_UP)
+    s = f"{q:.3f}"
+    return s[:-1] if s.endswith("0") else s
+
+
+def parse_usd(raw: str | float | Decimal | None, *, default: str = "0.01") -> Decimal:
+    """Parse a USD string such as ``'$0.01'`` or ``'0.015'`` into a quantized Decimal."""
     if isinstance(raw, Decimal):
         val = raw
     elif isinstance(raw, (int, float)):
@@ -74,7 +81,7 @@ def parse_usd(raw: str | float | Decimal | None, *, default: str = "0.50") -> De
             val = Decimal(default)
     if val < Decimal("0"):
         val = Decimal(default)
-    return val.quantize(_CENTS, rounding=ROUND_HALF_UP)
+    return val.quantize(_MILLIS, rounding=ROUND_HALF_UP)
 
 
 def _tier_for_score(score: float) -> tuple[ComplexityTier, Decimal]:
@@ -91,7 +98,7 @@ def _compute_price(
     multiplier: Decimal,
 ) -> Decimal:
     ceiling = max(base_price, max_price)
-    raw = (base_price * multiplier).quantize(_CENTS, rounding=ROUND_HALF_UP)
+    raw = (base_price * multiplier).quantize(_MILLIS, rounding=ROUND_HALF_UP)
     return min(ceiling, max(base_price, raw))
 
 
@@ -108,8 +115,9 @@ def estimate_complexity(
     so downstream route validation can return the proper 400/413 status code.
     """
     cfg = settings or get_settings()
-    base = parse_usd(cfg.price_per_conversion_usd, default="0.50")
-    cap = parse_usd(cfg.x402_max_price_usd, default="2.00")
+    base = parse_usd(cfg.price_per_conversion_usd, default="0.01")
+    cap = parse_usd(cfg.x402_max_price_usd, default="0.02")
+    base_str = format_usd(base)
     norm_quality = "high" if str(quality).strip().lower() == "high" else "standard"
 
     if not cfg.x402_dynamic_pricing:
@@ -117,9 +125,9 @@ def estimate_complexity(
             tier="simple",
             score=0.0,
             multiplier=1.0,
-            base_price_usd=f"{base:.2f}",
-            price_usd=f"{base:.2f}",
-            x402_price=f"${base:.2f}",
+            base_price_usd=base_str,
+            price_usd=base_str,
+            x402_price=f"${base_str}",
             file_bytes=len(image_data) if image_data else 0,
             quality=norm_quality,
             dynamic_pricing=False,
@@ -134,13 +142,14 @@ def estimate_complexity(
         score = round(min(1.0, 0.15 + quality_bonus) if has_image_url else quality_bonus, 3)
         tier, mult = _tier_for_score(score)
         price = _compute_price(base, cap, mult)
+        price_str = format_usd(price)
         return ComplexityQuote(
             tier=tier,
             score=score,
             multiplier=float(mult),
-            base_price_usd=f"{base:.2f}",
-            price_usd=f"{price:.2f}",
-            x402_price=f"${price:.2f}",
+            base_price_usd=base_str,
+            price_usd=price_str,
+            x402_price=f"${price_str}",
             quality=norm_quality,
             dynamic_pricing=True,
             source="url_fallback" if has_image_url else "default",
@@ -165,9 +174,9 @@ def estimate_complexity(
             tier="simple",
             score=0.0,
             multiplier=1.0,
-            base_price_usd=f"{base:.2f}",
-            price_usd=f"{base:.2f}",
-            x402_price=f"${base:.2f}",
+            base_price_usd=base_str,
+            price_usd=base_str,
+            x402_price=f"${base_str}",
             file_bytes=file_bytes,
             quality=norm_quality,
             dynamic_pricing=True,
@@ -223,14 +232,15 @@ def estimate_complexity(
     score = round(total, 3)
     tier, mult = _tier_for_score(score)
     price = _compute_price(base, cap, mult)
+    price_str = format_usd(price)
 
     return ComplexityQuote(
         tier=tier,
         score=score,
         multiplier=float(mult),
-        base_price_usd=f"{base:.2f}",
-        price_usd=f"{price:.2f}",
-        x402_price=f"${price:.2f}",
+        base_price_usd=base_str,
+        price_usd=price_str,
+        x402_price=f"${price_str}",
         kind=kind,
         width=orig_w,
         height=orig_h,
@@ -254,8 +264,8 @@ def estimate_complexity(
 def pricing_tiers_summary(settings: Settings | None = None) -> list[dict[str, Any]]:
     """Return the advertised complexity pricing schedule for discovery/docs."""
     cfg = settings or get_settings()
-    base = parse_usd(cfg.price_per_conversion_usd, default="0.50")
-    cap = parse_usd(cfg.x402_max_price_usd, default="2.00")
+    base = parse_usd(cfg.price_per_conversion_usd, default="0.01")
+    cap = parse_usd(cfg.x402_max_price_usd, default="0.02")
     rows: list[dict[str, Any]] = []
     low = 0.0
     for cutoff, tier, mult in TIER_THRESHOLDS:
@@ -266,7 +276,7 @@ def pricing_tiers_summary(settings: Settings | None = None) -> list[dict[str, An
                 "score_min": round(low, 2),
                 "score_max": round(min(1.0, cutoff), 2),
                 "multiplier": float(mult) if cfg.x402_dynamic_pricing else 1.0,
-                "price_usd": f"{price:.2f}",
+                "price_usd": format_usd(price),
             }
         )
         low = cutoff

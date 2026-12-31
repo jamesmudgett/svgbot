@@ -86,8 +86,8 @@ def _build_paid_app(
     facilitator: Any | None = None,
     evm_address: str = TEST_EVM_ADDRESS,
     network: str = TEST_NETWORK,
-    price: str = "0.50",
-    max_price: str = "2.00",
+    price: str = "0.01",
+    max_price: str = "0.02",
     dynamic_pricing: bool = True,
     x402_enabled: bool = True,
     payments_enabled: bool = True,
@@ -182,8 +182,8 @@ def test_x402_unpaid_request_returns_402_with_payment_required_and_cors(
     assert accept["scheme"] == "exact"
     assert accept["network"] == TEST_NETWORK
     assert accept["payTo"].lower() == TEST_EVM_ADDRESS.lower()
-    # $0.50 USDC at 6 decimals = 500000 atomic units
-    assert accept["amount"] == "500000"
+    # $0.01 USDC at 6 decimals = 10000 atomic units
+    assert accept["amount"] == "10000"
 
 
 def test_x402_free_endpoints_remain_accessible_without_payment(
@@ -385,7 +385,7 @@ def test_x402_dynamic_pricing_scales_with_file_complexity(
     assert status["x402"]["dynamic_pricing"] is True
     client = TestClient(app)
 
-    # Simple flat logo -> base tier ($0.50 = 500000 atomic USDC)
+    # Simple flat logo -> base tier ($0.01 = 10000 atomic USDC)
     simple_resp = client.post(
         "/api/vectorize",
         files={"file": ("logo.png", logo_png, "image/png")},
@@ -393,14 +393,27 @@ def test_x402_dynamic_pricing_scales_with_file_complexity(
     )
     assert simple_resp.status_code == 402
     assert simple_resp.headers.get("x-svgbot-complexity-tier") == "simple"
-    assert simple_resp.headers.get("x-svgbot-price-usd") == "0.50"
+    assert simple_resp.headers.get("x-svgbot-price-usd") == "0.01"
     simple_req = json.loads(
         base64.b64decode(simple_resp.headers["payment-required"]).decode("utf-8")
     )
     simple_amount = int(simple_req["accepts"][0]["amount"])
-    assert simple_amount == 500_000
+    assert simple_amount == 10_000
 
-    # Complex high-res textured photo + high quality -> higher tier and higher USDC price
+    # URL fallback + high quality -> standard tier ($0.015 = 15000 atomic USDC)
+    std_resp = client.post(
+        "/api/vectorize",
+        data={"image_url": "https://example.com/logo.png", "quality": "high"},
+    )
+    assert std_resp.status_code == 402
+    assert std_resp.headers.get("x-svgbot-complexity-tier") == "standard"
+    assert std_resp.headers.get("x-svgbot-price-usd") == "0.015"
+    std_req = json.loads(
+        base64.b64decode(std_resp.headers["payment-required"]).decode("utf-8")
+    )
+    assert int(std_req["accepts"][0]["amount"]) == 15_000
+
+    # Complex high-res textured photo + high quality -> capped at $0.02 (20000 atomic USDC)
     complex_png = _make_complex_photo_png(1200, 1200)
     complex_resp = client.post(
         "/api/vectorize",
@@ -409,10 +422,12 @@ def test_x402_dynamic_pricing_scales_with_file_complexity(
     )
     assert complex_resp.status_code == 402
     assert complex_resp.headers.get("x-svgbot-complexity-tier") in ("complex", "ultra")
+    assert complex_resp.headers.get("x-svgbot-price-usd") == "0.02"
     complex_req = json.loads(
         base64.b64decode(complex_resp.headers["payment-required"]).decode("utf-8")
     )
     complex_amount = int(complex_req["accepts"][0]["amount"])
+    assert complex_amount == 20_000
     assert complex_amount > simple_amount
     quoted_usd = float(complex_resp.headers["x-svgbot-price-usd"])
     assert int(round(quoted_usd * 1_000_000)) == complex_amount
@@ -421,7 +436,7 @@ def test_x402_dynamic_pricing_scales_with_file_complexity(
 def test_x402_dynamic_pricing_blocks_underpayment_bait_and_switch(
     monkeypatch: pytest.MonkeyPatch, logo_png: bytes
 ):
-    """Signing the $0.50 challenge from a simple logo and replaying it with a
+    """Signing the $0.01 challenge from a simple logo and replaying it with a
     complex photo must be rejected with HTTP 402 and never settle."""
     fac = _FakeFacilitator(verify_valid=True, settle_success=True)
     app, _ = _build_paid_app(monkeypatch, facilitator=fac, dynamic_pricing=True)
@@ -435,7 +450,7 @@ def test_x402_dynamic_pricing_blocks_underpayment_bait_and_switch(
     assert simple_challenge.status_code == 402
     cheap_sig = _make_signed_header(simple_challenge.headers["payment-required"])
 
-    # Bait-and-switch: submit complex photo with the cheap $0.50 signature
+    # Bait-and-switch: submit complex photo with the cheap $0.01 signature
     complex_png = _make_complex_photo_png(1200, 1200)
     attempt = client.post(
         "/api/vectorize",
@@ -497,7 +512,7 @@ def test_x402_estimate_endpoint_is_free_and_matches_402_quote(
     est_body = est.json()
     assert est_body["dynamic_pricing"] is True
     assert est_body["tier"] in ("complex", "ultra")
-    assert float(est_body["price_usd"]) > 0.50
+    assert float(est_body["price_usd"]) > 0.01
 
     unpaid = client.post(
         "/api/vectorize",
@@ -518,7 +533,7 @@ def test_x402_estimate_endpoint_is_free_and_matches_402_quote(
 def test_x402_static_pricing_and_max_price_cap(monkeypatch: pytest.MonkeyPatch):
     complex_png = _make_complex_photo_png(1200, 1200)
 
-    # Static mode keeps flat $0.50 even on complex high-res files
+    # Static mode keeps flat $0.01 even on complex high-res files
     static_app, _ = _build_paid_app(
         monkeypatch, facilitator=_FakeFacilitator(), dynamic_pricing=False
     )
@@ -531,15 +546,15 @@ def test_x402_static_pricing_and_max_price_cap(monkeypatch: pytest.MonkeyPatch):
     decoded_static = json.loads(
         base64.b64decode(r_static.headers["payment-required"]).decode("utf-8")
     )
-    assert decoded_static["accepts"][0]["amount"] == "500000"
+    assert decoded_static["accepts"][0]["amount"] == "10000"
 
-    # Dynamic mode respects X402_MAX_PRICE_USD ceiling
+    # Dynamic mode respects X402_MAX_PRICE_USD ceiling (including sub-cent caps)
     capped_app, _ = _build_paid_app(
         monkeypatch,
         facilitator=_FakeFacilitator(),
         dynamic_pricing=True,
-        price="0.50",
-        max_price="0.80",
+        price="0.01",
+        max_price="0.018",
     )
     r_capped = TestClient(capped_app).post(
         "/api/vectorize",
@@ -547,9 +562,9 @@ def test_x402_static_pricing_and_max_price_cap(monkeypatch: pytest.MonkeyPatch):
         data={"quality": "high"},
     )
     assert r_capped.status_code == 402
-    assert r_capped.headers.get("x-svgbot-price-usd") == "0.80"
+    assert r_capped.headers.get("x-svgbot-price-usd") == "0.018"
     decoded_capped = json.loads(
         base64.b64decode(r_capped.headers["payment-required"]).decode("utf-8")
     )
-    assert decoded_capped["accepts"][0]["amount"] == "800000"
+    assert decoded_capped["accepts"][0]["amount"] == "18000"
 

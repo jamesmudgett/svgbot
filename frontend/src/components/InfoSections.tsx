@@ -125,12 +125,14 @@ export default function InfoSections() {
 
         <div className="info-pricing-card">
           <p className="info-price">
-            <strong>$0.50</strong> per conversion
+            <strong>$0.01 - $0.02</strong> per conversion
           </p>
           <p className="info-price-note">
-            One charge per successful <code>POST /api/vectorize</code>. Pricing is the same for
-            every quality tier; quality may change output speed. Polling and download endpoints are
-            free after the job is created.
+            One charge per successful <code>POST /api/vectorize</code>, scaling dynamically with
+            image complexity and quality (<code>$0.01</code> for simple logos, <code>$0.015</code>{" "}
+            for standard multi-color marks, and <code>$0.02</code> for high-quality or complex
+            artwork). Call <code>POST /api/estimate</code> to preview the exact quote free. Polling
+            and download endpoints are free after the job is created.
           </p>
         </div>
 
