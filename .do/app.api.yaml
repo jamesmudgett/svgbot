@@ -1,13 +1,6 @@
 # DigitalOcean App Platform spec: API-only App.
 #
-# Pairs with .do/app.web.yaml (frontend) for the "split Apps, same registrable
-# domain" deployment. The API is published at api.svg.bot; the frontend's
-# build inlines VITE_API_BASE=https://api.svg.bot so browser calls become
-# https://api.svg.bot/api/vectorize, /api/jobs/{id}, /health, etc.
-#
-# Independent of the frontend App: redeploys of one don't redeploy the other.
-# CORS_ORIGINS must list every frontend host the browser will call from
-# (svg.bot, www.svg.bot, plus any preview hostnames if you use them).
+# Pairs with .do/app.web.yaml (frontend) for split Apps on svg.bot + api.svg.bot.
 #
 # Deploy:  doctl apps create --spec .do/app.api.yaml
 # Update:  doctl apps update <api-app-id> --spec .do/app.api.yaml
@@ -15,11 +8,6 @@
 name: svgbot-backend
 region: nyc
 
-# DNS setup before first deploy:
-#   (a) DigitalOcean DNS: uncomment `zone: svg.bot` below.
-#   (b) External DNS (Cloudflare, etc.): leave `zone:` commented and add
-#       a CNAME api.svg.bot -> <api-app>.ondigitalocean.app once the App
-#       exists. App Settings -> Domains shows the exact hostname.
 domains:
   - domain: api.svg.bot
     type: PRIMARY
@@ -37,39 +25,33 @@ services:
 
     http_port: 8000
     instance_count: 1
-    # DinoScore (ResNet-50 ~100 MB) + LPIPS (AlexNet ~50 MB) load lazily on
-    # first request. basic-xs is the floor; bump to basic-s / basic-m if
-    # you see OOMs or want concurrency.
+    # Pure math/CV + VTracer uses ~100-200 MB RAM with instant cold start.
     instance_size_slug: basic-xs
 
     health_check:
       http_path: /health
-      initial_delay_seconds: 90
+      initial_delay_seconds: 15
       period_seconds: 15
-      timeout_seconds: 10
-      failure_threshold: 5
+      timeout_seconds: 5
+      failure_threshold: 3
 
     envs:
-      - key: STARVECTOR_ENABLED
-        scope: RUN_TIME
-        value: "false"
       - key: PAYMENTS_ENABLED
         scope: RUN_TIME
         value: "false"
-      # Browser fetches come from svg.bot / www.svg.bot. Both must be
-      # listed; the FastAPI CORS middleware does exact-string matching
-      # on the Origin header (with a localhost regex carved out separately).
       - key: CORS_ORIGINS
         scope: RUN_TIME
         value: "https://svg.bot,https://www.svg.bot"
-      # Optional: faster HF downloads + higher rate limits. Add as SECRET
-      # via the dashboard; do not commit.
-      # - key: HF_TOKEN
+      # Optional: enable x402 payments ($0.50 USDC per conversion)
+      # - key: X402_ENABLED
       #   scope: RUN_TIME
-      #   type: SECRET
-      #   value: "EV[..."
-      # Optional: Grok-powered editor chat panel.
-      # - key: XAI_API_KEY
+      #   value: "true"
+      # - key: X402_EVM_ADDRESS
       #   scope: RUN_TIME
-      #   type: SECRET
-      #   value: "EV[..."
+      #   value: "0x..."
+      # - key: X402_NETWORK
+      #   scope: RUN_TIME
+      #   value: "eip155:84532"
+      # - key: X402_FACILITATOR_URL
+      #   scope: RUN_TIME
+      #   value: "https://x402.org/facilitator"

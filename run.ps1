@@ -3,7 +3,8 @@
 #   PowerShell:  .\run.ps1
 #   CMD:         run.cmd
 #   Git Bash:    ./run.sh
-$ErrorActionPreference = "Stop"$Root = $PSScriptRoot
+$ErrorActionPreference = "Stop"
+$Root = $PSScriptRoot
 $BackendPort = if ($env:BACKEND_PORT) { $env:BACKEND_PORT } else { "8000" }
 $FrontendPort = if ($env:FRONTEND_PORT) { $env:FRONTEND_PORT } else { "5173" }
 
@@ -24,13 +25,6 @@ if (-not (Test-Path (Join-Path $Root "frontend\node_modules"))) {
 
 $env:PYTHONPATH = Join-Path $Root "backend"
 
-# Stale shell STARVECTOR_ENABLED=false overrides backend/.env in some setups — drop it.
-Remove-Item Env:STARVECTOR_ENABLED -ErrorAction SilentlyContinue
-
-# Stop any stale backend processes BEFORE starting a new one. We need to be more
-# aggressive than just "things bound to BackendPort" because a uvicorn that crashed
-# mid-import (e.g. WinError 6714 on transformers) never reaches the port-bind step
-# but still keeps file handles open inside the venv and blocks new imports.
 $portListeners = Get-NetTCPConnection -LocalPort $BackendPort -State Listen -ErrorAction SilentlyContinue
 foreach ($c in $portListeners) {
     $procId = $c.OwningProcess
@@ -49,11 +43,6 @@ foreach ($p in $staleVenvProcs) {
 Start-Sleep -Seconds 1
 
 Write-Host "Starting backend http://127.0.0.1:${BackendPort}"
-# Important: limit `--reload` scope to ./app so watchfiles ignores .venv and the
-# StarVector/HF model cache. Otherwise a model download (or .pyc regeneration)
-# triggers a worker reload mid-import on Windows and surfaces as WinError 6714
-# when the new worker re-imports transformers while the old worker still holds
-# file handles inside .venv.
 Start-Process -FilePath $venvPython -ArgumentList @(
     "-m", "uvicorn", "app.main:app",
     "--reload",

@@ -27,8 +27,3 @@ dist/
 .vscode/
 .DS_Store
 Thumbs.db
-
-# Don't ship the GPU-only requirement files; keeps the CPU image lean and
-# makes it obvious that this build cannot load StarVector.
-requirements-gpu.txt
-requirements-starvector*.txt

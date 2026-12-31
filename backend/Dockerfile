@@ -1,8 +1,6 @@
-# CPU-only backend image used by DigitalOcean App Platform (default deploy).
+# CPU backend image used by DigitalOcean App Platform and Docker Compose.
 # Runs the pure math / CV scoring and VTracer vectorization stack with x402
-# payments ready out of the box (no PyTorch or CUDA bloat).
-#
-# For GPU deploys with StarVector (Droplet, GPU k8s) use docker/Dockerfile.cuda.
+# payments included out of the box (no GPU or ML framework overhead).
 
 FROM python:3.12-slim-bookworm
 
@@ -27,13 +25,11 @@ RUN pip install -r requirements.txt
 
 COPY . .
 
-ENV PYTHONPATH=/app \
-    STARVECTOR_ENABLED=false \
-    SCORING_BACKEND=cv
+ENV PYTHONPATH=/app
 
 EXPOSE 8000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8000/health || exit 1
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

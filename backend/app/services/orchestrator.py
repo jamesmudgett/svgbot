@@ -13,7 +13,6 @@ from app.services import (
     preprocess,
     refine,
     smooth_paths,
-    starvector_engine,
     vtracer_engine,
 )
 from app.services.dino_score import score_svg
@@ -30,9 +29,6 @@ from app.services.svg_raster import count_paths
 logger = logging.getLogger(__name__)
 
 
-# Refinement budget per quality tier. The Quality dropdown's 'Faster' / 'High'
-# options need observable behavior; just scaling starvector_k from 3->5 is too
-# subtle. Capping (or expanding) the refinement loop is the most visible knob.
 _REFINE_MAX_PASSES_BY_QUALITY: dict[str, int] = {
     "standard": 8,
 }
@@ -44,13 +40,10 @@ def _refine_passes_for_quality(quality: str, settings_cap: int) -> int:
     return min(_REFINE_MAX_PASSES_BY_QUALITY.get(quality, 8), settings_cap)
 
 
-# Human-readable label for each backend phase. Frontend can render its own
-# labels but having defaults here keeps logs and CLI-consumers readable too.
 _PHASE_LABELS: dict[str, str] = {
     "queued": "Queued",
     "fetching": "Downloading image",
     "preprocessing": "Analyzing image",
-    "starvector": "Generating with StarVector",
     "vtracer": "Tracing with VTracer",
     "vtracer_smooth": "Smoothing curves",
     "vtracer_mono": "Tracing 2-color logo",
@@ -62,9 +55,6 @@ _PHASE_LABELS: dict[str, str] = {
 }
 
 
-# ``progress_callback`` historically took a single string. We now support either:
-#   - ``cb(phase: str, message: str)`` (preferred)
-#   - ``cb(phase_or_message: str)`` (backwards-compatible fallback)
 ProgressCallback = Callable[..., None]
 
 
@@ -101,13 +91,10 @@ class VectorizeOutput:
 def _pick_best_candidate(candidates: list[_Candidate], kind: str) -> _Candidate:
     """Return the ensemble winner using a kind-aware ranking metric.
 
-    Logos: rank by ``(dino + lpips) / 2`` so candidates with crisper local
-    detail (letterforms, edges) win even when their DinoScore is lower than a
-    competitor's. Empirically DinoScore alone over-weights global color match
-    and lets letter distortion through, which is the cleo regression.
-
-    Non-logos: rank by DinoScore alone. LPIPS over-rewards pixel-perfect edge
-    fidelity, which is the wrong signal for photographic / illustrative content.
+    Logos rank by ``(color_fidelity + edge_fidelity) / 2 - complexity_penalty``
+    so clean, smooth Bezier geometry beats over-detailed jagged paths.
+    Non-logos rank by global color fidelity so photographic gradients are
+    preserved without over-weighting hard edges.
     """
     if not candidates:
         raise ValueError("_pick_best_candidate requires at least one candidate")
@@ -125,37 +112,25 @@ def _pick_best_candidate(candidates: list[_Candidate], kind: str) -> _Candidate:
     if kind == "logo" and len(candidates) >= 2 and winner is not dino_ranked[0]:
         top_dino = dino_ranked[0]
         logger.info(
-            "logo ranking: chose %s (dino=%.4f lpips=%.4f mean=%.4f) over %s "
-            "(dino=%.4f lpips=%.4f mean=%.4f)",
-            winner.engine, winner.dino, winner.lpips, score(winner),
-            top_dino.engine, top_dino.dino, top_dino.lpips, score(top_dino),
+            "logo ranking: chose %s (dino=%.4f lpips=%.4f rank=%.4f) over %s "
+            "(dino=%.4f lpips=%.4f rank=%.4f)",
+            winner.engine,
+            winner.dino,
+            winner.lpips,
+            score(winner),
+            top_dino.engine,
+            top_dino.dino,
+            top_dino.lpips,
+            score(top_dino),
         )
     return winner
-
-
-def _run_starvector(
-    img: Image.Image, width: int, height: int, k: int, required: bool
-) -> _Candidate | None:
-    try:
-        sv = starvector_engine.vectorize(img, width, height, k=k)
-    except starvector_engine.StarVectorUnavailable:
-        if required:
-            raise
-        return None
-    return _Candidate(
-        svg=sv.svg,
-        dino=sv.dino_score,
-        lpips=sv.lpips,
-        engine="starvector",
-        tried=sv.candidates_tried,
-    )
 
 
 def _logo_subpixel_scale(width: int, height: int, max_dim: int = 2048) -> int:
     """Choose a bicubic sub-pixel upsampling scale for flat logos.
 
     Small/medium anti-aliased logos (e.g. 225-512 px) gain major curve and
-    corner precision when upsampled 3x before palette snapping; already-large
+    corner precision when upsampled before palette snapping; already-large
     logos (1024+ px) trace cleanly at 1x-2x without wasting CPU.
     """
     longest = max(width, height, 1)
@@ -314,7 +289,6 @@ def vectorize_bytes(
         try:
             progress_callback(phase, msg)
         except TypeError:
-            # Older callers (single-arg) still get a usable string.
             progress_callback(msg)
 
     report("preprocessing")
@@ -325,21 +299,16 @@ def vectorize_bytes(
     stats = image_stats(arr)
     raw_kind = classify_image(stats)
     is_mono = preprocess.is_monochrome_logo(arr)
-    # Cleo-style logos have AA fragments that push unique_colors above 32 so
-    # classify_image returns 'illustration'. is_monochrome_logo bucket-counts the
-    # underlying colors and correctly says 'this is effectively 2 tones'; we
-    # promote those images to 'logo' so the logo-specific routing (mono pass,
-    # mean-rank metric) actually runs.
     kind = "logo" if is_mono else raw_kind
     detected = (
-        f"Detected: {kind} ({stats['unique_colors']} unique colors, "
+        f"Detected: {kind} ({stats['palette_size']} palette colors, "
         f"edge_density={stats['edge_density']:.3f}"
         + (", monochrome" if is_mono else "")
+        + (", transparent" if stats.get("has_transparency") else "")
         + ")"
     )
     report("preprocessing", detected)
     logger.info(detected)
-    k = settings.starvector_k_high if quality == "high" else settings.starvector_k_standard
 
     candidates: list[_Candidate] = []
 
@@ -352,13 +321,6 @@ def vectorize_bytes(
             f"{engine_label}: dino={candidate.dino:.3f} "
             f"lpips={candidate.lpips:.3f} mean={(candidate.dino + candidate.lpips) / 2:.3f}",
         )
-
-    if engine in ("auto", "starvector"):
-        report("starvector", f"StarVector: running {k} candidate(s)...")
-        sv = _run_starvector(img, width, height, k, required=engine == "starvector")
-        if sv:
-            candidates.append(sv)
-        _announce(sv, "StarVector", "starvector")
 
     run_vtracer = engine == "vtracer" or (
         engine == "auto" and (settings.auto_use_ensemble or not candidates)
@@ -386,7 +348,7 @@ def vectorize_bytes(
         engine == "auto" and kind == "logo" and is_mono
     )
     if run_mono:
-        report("vtracer_mono", "VTracer monochrome: palette=2 binary trace...")
+        report("vtracer_mono", "VTracer monochrome: 2-color sub-pixel trace...")
         mn = _run_vtracer_mono(img, width, height, kind)
         if mn:
             candidates.append(mn)
@@ -400,13 +362,8 @@ def vectorize_bytes(
     base = _pick_best_candidate(candidates, kind)
     total_tried = sum(c.tried for c in candidates)
 
-    rank_label = (
-        "mean(dino,lpips)" if kind == "logo" else "dino"
-    )
-    if kind == "logo":
-        winner_score = (base.dino + base.lpips) / 2
-    else:
-        winner_score = base.dino
+    rank_label = "mean(dino,lpips)" if kind == "logo" else "dino"
+    winner_score = (base.dino + base.lpips) / 2 if kind == "logo" else base.dino
     decision = (
         f"Winner: {base.engine} ({rank_label}={winner_score:.3f}) "
         f"out of {len(candidates)} engine(s)"

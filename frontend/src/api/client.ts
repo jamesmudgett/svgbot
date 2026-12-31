@@ -1,7 +1,6 @@
 export type QualityTier = "standard" | "high";
 export type EngineChoice =
   | "auto"
-  | "starvector"
   | "vtracer"
   | "vtracer_smooth"
   | "vtracer_mono";
@@ -11,7 +10,6 @@ export type JobPhase =
   | "queued"
   | "fetching"
   | "preprocessing"
-  | "starvector"
   | "vtracer"
   | "vtracer_smooth"
   | "vtracer_mono"

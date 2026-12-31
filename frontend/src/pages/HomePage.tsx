@@ -72,7 +72,7 @@ export default function HomePage() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewSource, setPreviewSource] = useState<SourceMode>("file");
   const [inputSize, setInputSize] = useState<{ width: number; height: number } | null>(null);
-  /** On-screen size of the original preview — vector preview uses the same dimensions. */
+  /** On-screen size of the original preview; vector preview uses the same dimensions. */
   const [displaySize, setDisplaySize] = useState<{ width: number; height: number } | null>(
     null
   );
@@ -281,9 +281,9 @@ export default function HomePage() {
             patching, and merging corrective paths until fidelity plateaus.
           </p>
           <p className="subtitle subtitle-secondary">
-            SvgBot combines StarVector (neural im2svg, GPU), VTracer (classical color tracing), DinoScore
-            / LPIPS candidate ranking, and a residual-overlay refinement loop on every conversion that
-            surgically fixes whatever the base engine missed.
+            SvgBot uses pure computer vision and geometry: interior-pixel CIELAB palette discovery,
+            anti-aliasing de-fringing, multi-pass VTracer spline fitting, perceptual plus parsimony
+            ranking, and residual refinement on CPU with no GPU required.
           </p>
         </div>
       </header>
@@ -403,7 +403,7 @@ export default function HomePage() {
         <div className="panel">
           <div className="metrics">
             <span>
-              DinoScore: <strong>{job.result.metrics.dino_score?.toFixed(3) ?? "—"}</strong>
+              DinoScore: <strong>{job.result.metrics.dino_score?.toFixed(3) ?? "-"}</strong>
             </span>
             {job.result.metrics.base_dino_score != null &&
               job.result.metrics.refine_passes != null &&
@@ -414,7 +414,7 @@ export default function HomePage() {
                 </span>
               )}
             <span>
-              LPIPS: <strong>{job.result.metrics.lpips?.toFixed(3) ?? "—"}</strong>
+              LPIPS: <strong>{job.result.metrics.lpips?.toFixed(3) ?? "-"}</strong>
             </span>
             <span>
               Engine: <strong>{job.result.metrics.engine}</strong>
@@ -597,7 +597,7 @@ export default function HomePage() {
                 <SvgPreview svg={resultSvg} />
               </ExpandablePreview>
             ) : (
-              <span className="preview-placeholder">—</span>
+              <span className="preview-placeholder">-</span>
             )}
           </div>
         </div>
