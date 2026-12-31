@@ -10,18 +10,21 @@ def parse_form_bool(value: str | bool) -> bool:
 
 
 async def verify_payment(request: Request, _quality: QualityTier = "standard") -> None:
-    """Verify payment for POST /api/vectorize.
+    """Defense-in-depth payment check for POST /api/vectorize.
 
-    When x402 middleware verified the request, `request.state.payment_payload`
-    is populated so we do not double-charge via MPP. When payments are enabled
-    but neither MPP nor x402 is active, fail closed with 503.
+    When `_PaymentMiddleware` already verified the request via x402, MPP, or
+    the rate-limited free web UI tier, we return immediately so there is never
+    a double charge. When payments are enabled but no payment processor is
+    active, fail closed with HTTP 503.
     """
     settings = get_settings()
     if not settings.payments_enabled:
         return
 
-    # Already verified by x402 ASGI middleware before reaching this route.
+    # Already verified by x402 or unified payment middleware before reaching this route.
     if getattr(request.state, "payment_payload", None) is not None:
+        return
+    if getattr(request.state, "payment_verified_protocol", None) in ("mpp", "web_ui_free"):
         return
 
     mpp = getattr(request.app.state, "mpp", None)
@@ -33,10 +36,11 @@ async def verify_payment(request: Request, _quality: QualityTier = "standard") -
             "Payments are enabled on this server, but no payment processor (x402 or MPP) is active.",
         )
 
-    if mpp is None:
-        return
-
-    try:
-        await mpp.charge(request, amount=settings.price_per_conversion_usd)
-    except Exception as e:
-        raise HTTPException(402, f"Payment required: {e}") from e
+    # Fallback if an app attached `app.state.mpp` directly without `_PaymentMiddleware`.
+    if mpp is not None and not x402_configured:
+        quote = getattr(request.state, "complexity_quote", None)
+        amount = quote.price_usd if quote is not None else settings.price_per_conversion_usd
+        try:
+            await mpp.charge(request, amount=amount)
+        except Exception as e:
+            raise HTTPException(402, f"Payment required: {e}") from e

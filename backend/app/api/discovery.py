@@ -27,7 +27,15 @@ async def health(request: Request):
         "status": "ok",
         "api_version": API_VERSION,
         "payments": settings.payments_enabled,
+        "free_web_ui": bool(settings.payments_free_web_ui),
         "payment_protocols": protocols,
+        "mpp": payment_status.get("mpp") if payment_status else {
+            "configured": False,
+            "recipient": settings.mpp_tempo_recipient or None,
+            "currency": settings.mpp_tempo_currency or None,
+            "chain_id": settings.mpp_tempo_chain_id,
+            "dynamic_pricing": settings.x402_dynamic_pricing,
+        },
         "x402": payment_status.get("x402") if payment_status else {
             "enabled": settings.x402_enabled,
             "configured": False,

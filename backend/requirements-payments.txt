@@ -1,3 +1,5 @@
 -r requirements.txt
 x402[fastapi,evm]>=2.10.0
-pympp>=0.8.0
+pympp>=0.35.0
+# Optional: uncomment when using Coinbase CDP's Base mainnet x402 facilitator
+# cdp-sdk>=1.14.0

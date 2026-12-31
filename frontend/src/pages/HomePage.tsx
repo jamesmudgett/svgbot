@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  checkHealth,
   createVectorizeJob,
+  estimateVectorizePrice,
+  fetchHealthInfo,
   pollJob,
   svgDownloadUrl,
+  type ComplexityQuote,
   type EngineChoice,
+  type HealthInfo,
   type JobStatus,
   type QualityTier,
   type SmoothingMethod,
@@ -88,14 +91,20 @@ export default function HomePage() {
   const [phaseLog, setPhaseLog] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [backendOk, setBackendOk] = useState<boolean | null>(null);
+  const [healthInfo, setHealthInfo] = useState<HealthInfo | null>(null);
+  const [quote, setQuote] = useState<ComplexityQuote | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let cancelled = false;
     const probe = async () => {
       for (let i = 0; i < 4 && !cancelled; i++) {
-        if (await checkHealth()) {
-          if (!cancelled) setBackendOk(true);
+        const info = await fetchHealthInfo();
+        if (info) {
+          if (!cancelled) {
+            setHealthInfo(info);
+            setBackendOk(true);
+          }
           return;
         }
         await new Promise((r) => setTimeout(r, 750));
@@ -107,6 +116,30 @@ export default function HomePage() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!healthInfo?.payments) {
+      setQuote(null);
+      return;
+    }
+    const source: VectorizeSource | null =
+      sourceMode === "file" && file
+        ? { kind: "file", file }
+        : sourceMode === "url" && imageUrl.trim()
+        ? { kind: "url", url: imageUrl.trim() }
+        : null;
+    if (!source) {
+      setQuote(null);
+      return;
+    }
+    let cancelled = false;
+    void estimateVectorizePrice(source, quality).then((q) => {
+      if (!cancelled) setQuote(q);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [healthInfo?.payments, sourceMode, file, imageUrl, quality]);
 
   const onFile = useCallback((f: File) => {
     setFile(f);
@@ -388,6 +421,18 @@ export default function HomePage() {
           {busy ? "Converting…" : "Convert to SVG"}
         </button>
       </div>
+
+      {healthInfo?.payments && quote && (
+        <p className="url-hint" style={{ marginTop: "-0.4rem", marginBottom: "0.75rem" }}>
+          {healthInfo.free_web_ui
+            ? `Free browser tier enabled (API price: $${quote.price_usd} USD, ${quote.tier} complexity).`
+            : `Estimated API price: $${quote.price_usd} USD (${quote.tier} complexity${
+                healthInfo.payment_protocols?.length
+                  ? ` via ${healthInfo.payment_protocols.join(" / ")}`
+                  : ""
+              }).`}
+        </p>
+      )}
 
       <ProgressStepper
         job={job}

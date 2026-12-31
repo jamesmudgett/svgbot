@@ -64,22 +64,76 @@ export interface JobStatus {
   error?: string;
 }
 
+export interface HealthInfo {
+  status: string;
+  payments: boolean;
+  free_web_ui?: boolean;
+  payment_protocols?: string[];
+  dynamic_pricing?: boolean;
+  price_per_conversion_usd?: string;
+}
+
+export interface ComplexityQuote {
+  tier: "simple" | "standard" | "complex" | "ultra";
+  score: number;
+  multiplier: number;
+  base_price_usd: string;
+  price_usd: string;
+  x402_price: string;
+  kind: string;
+  width: number;
+  height: number;
+  palette_size: number;
+  edge_density: number;
+  file_bytes: number;
+  quality: string;
+  dynamic_pricing: boolean;
+}
+
 export type VectorizeSource = { kind: "file"; file: File } | { kind: "url"; url: string };
 
 import { httpError, wrapFetchError, apiUrl } from "./errors";
-
 export { API_BASE } from "./errors";
 
-export async function checkHealth(): Promise<boolean> {
+export async function fetchHealthInfo(): Promise<HealthInfo | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
     const res = await fetch(apiUrl("/health"), { signal: controller.signal });
-    return res.ok;
+    if (!res.ok) return null;
+    return (await res.json()) as HealthInfo;
   } catch {
-    return false;
+    return null;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+export async function checkHealth(): Promise<boolean> {
+  return (await fetchHealthInfo()) !== null;
+}
+
+export async function estimateVectorizePrice(
+  source: VectorizeSource,
+  quality: QualityTier
+): Promise<ComplexityQuote | null> {
+  const form = new FormData();
+  if (source.kind === "file") {
+    form.append("file", source.file);
+  } else {
+    form.append("image_url", source.url);
+  }
+  form.append("quality", quality);
+
+  try {
+    const res = await fetch(apiUrl("/api/estimate"), {
+      method: "POST",
+      body: form,
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as ComplexityQuote;
+  } catch {
+    return null;
   }
 }
 
@@ -105,6 +159,7 @@ export async function createVectorizeJob(
   try {
     res = await fetch(apiUrl("/api/vectorize"), {
       method: "POST",
+      headers: { "X-SvgBot-Client": "web-ui" },
       body: form,
     });
   } catch (err) {
@@ -113,6 +168,25 @@ export async function createVectorizeJob(
 
   if (!res.ok) {
     const text = await res.text();
+    if (res.status === 402) {
+      const price = res.headers.get("X-SvgBot-Price-USD");
+      const tier = res.headers.get("X-SvgBot-Complexity-Tier");
+      const hasX402 = Boolean(res.headers.get("PAYMENT-REQUIRED"));
+      const hasMpp = Boolean(res.headers.get("WWW-Authenticate"));
+      const protos = [hasX402 ? "x402" : null, hasMpp ? "MPP" : null]
+        .filter(Boolean)
+        .join(" or ");
+      const pricePart = price ? ` ($${price} USD${tier ? `, ${tier} complexity` : ""})` : "";
+      const protoPart = protos ? ` via ${protos}` : "";
+      throw new Error(
+        `Payment required${pricePart}${protoPart}. See /.well-known/agent-api for payment instructions.`
+      );
+    }
+    if (res.status === 503) {
+      const retryAfter = res.headers.get("Retry-After");
+      const waitHint = retryAfter ? ` Please retry in ${retryAfter} seconds.` : " Please retry shortly.";
+      throw new Error(`Server is busy processing other conversions.${waitHint}`);
+    }
     throw httpError(res.status, text, "upload");
   }
   const data = await res.json();

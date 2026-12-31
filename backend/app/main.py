@@ -58,9 +58,12 @@ app.add_middleware(
         "PAYMENT-REQUIRED",
         "PAYMENT-RESPONSE",
         "X-PAYMENT-RESPONSE",
+        "WWW-Authenticate",
+        "Payment-Receipt",
         "X-SvgBot-Complexity-Tier",
         "X-SvgBot-Complexity-Score",
         "X-SvgBot-Price-USD",
+        "X-SvgBot-WebUI-Free-Remaining",
     ],
 )
 

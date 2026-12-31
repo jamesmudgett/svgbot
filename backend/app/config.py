@@ -89,19 +89,33 @@ class Settings(BaseSettings):
     # Payments ($0.50 base per conversion when enabled)
     payments_enabled: bool = False
     price_per_conversion_usd: str = "0.50"
+
+    # MPP (Tempo charge intent via pympp)
     mpp_secret_key: str = ""
     mpp_tempo_recipient: str = ""
     mpp_tempo_currency: str = ""
+    mpp_tempo_chain_id: int = 4217  # 4217 = Tempo mainnet, 42431 = Moderato testnet
+    mpp_tempo_rpc_url: str = ""
+    mpp_realm: str = ""
 
+    # x402 (EVM USDC exact scheme)
     x402_enabled: bool = False
     x402_evm_address: str = ""
     x402_facilitator_url: str = "https://x402.org/facilitator"
     x402_facilitator_api_key: str = ""
+    x402_cdp_api_key_id: str = ""
+    x402_cdp_api_key_secret: str = ""
     x402_network: str = "eip155:84532"
     x402_sync_facilitator_on_start: bool = True
-    # Dynamic x402 pricing scales base price up based on image complexity
+    # Dynamic complexity pricing scales base price up for both x402 and MPP
     x402_dynamic_pricing: bool = True
     x402_max_price_usd: str = "2.00"
+
+    # Optional rate-limited free tier for browser users on the official web UI
+    # (strictly off by default so PAYMENTS_ENABLED=true fails closed everywhere)
+    payments_free_web_ui: bool = False
+    web_ui_allowed_origins: str = ""
+    web_ui_free_rate_limit_per_hour: int = 10
 
     # Dedicated worker pool (keeps vectorization off the main FastAPI event loop)
     # 0 = auto: min(4, max(1, cpu_count - 1)) so at least 1 core stays free for HTTP I/O

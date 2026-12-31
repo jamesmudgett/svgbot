@@ -15,5 +15,6 @@ pytest>=8.3.0
 pytest-asyncio>=0.24.0
 svgpathtools>=1.6.1
 
-# x402 HTTP 402 payment middleware (EVM USDC exact scheme)
+# HTTP 402 payment middleware: x402 (EVM USDC exact) + MPP (Tempo charge)
 x402[fastapi,evm]>=2.10.0
+pympp>=0.35.0
