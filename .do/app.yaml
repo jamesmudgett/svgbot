@@ -91,12 +91,15 @@ services:
       # - key: X402_FACILITATOR_URL
       #   scope: RUN_TIME
       #   value: "https://x402.org/facilitator"
+      # - key: PRICE_PER_CONVERSION_USD
+      #   scope: RUN_TIME
+      #   value: "0.01"
       # - key: X402_DYNAMIC_PRICING
       #   scope: RUN_TIME
       #   value: "true"
       # - key: X402_MAX_PRICE_USD
       #   scope: RUN_TIME
-      #   value: "2.00"
+      #   value: "0.02"
       # Optional: MPP (Tempo charge)
       # - key: MPP_SECRET_KEY
       #   scope: RUN_TIME
@@ -119,7 +122,7 @@ services:
       #   value: "https://svg.bot,https://www.svg.bot"
       # - key: WEB_UI_FREE_RATE_LIMIT_PER_HOUR
       #   scope: RUN_TIME
-      #   value: "10"
+      #   value: "3"
 
 static_sites:
   - name: web

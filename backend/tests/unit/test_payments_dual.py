@@ -129,10 +129,10 @@ def test_real_pympp_initializes_and_issues_dynamic_complexity_challenges(
     """Real pympp 0.35.0 Mpp + tempo.charge initializes cleanly and scales challenge amounts."""
     settings = Settings(
         payments_enabled=True,
-        price_per_conversion_usd="0.50",
+        price_per_conversion_usd="0.01",
         x402_enabled=False,
         x402_dynamic_pricing=True,
-        x402_max_price_usd="2.00",
+        x402_max_price_usd="0.02",
         mpp_secret_key=TEST_MPP_SECRET,
         mpp_tempo_recipient=TEST_MPP_RECIPIENT,
         mpp_tempo_currency=TEST_MPP_CURRENCY,
@@ -151,7 +151,7 @@ def test_real_pympp_initializes_and_issues_dynamic_complexity_challenges(
     assert health["mpp"]["configured"] is True
     assert health["mpp"]["chain_id"] == 42431
 
-    # Simple logo -> $0.50 = 500000 base units in WWW-Authenticate Payment challenge
+    # Simple logo -> $0.01 = 10000 base units in WWW-Authenticate Payment challenge
     r_simple = client.post(
         "/api/vectorize",
         files={"file": ("logo.png", logo_png, "image/png")},
@@ -162,16 +162,29 @@ def test_real_pympp_initializes_and_issues_dynamic_complexity_challenges(
     assert www_simple.startswith("Payment ")
     assert 'method="tempo"' in www_simple
     assert 'intent="charge"' in www_simple
-    assert r_simple.headers.get("x-svgbot-price-usd") == "0.50"
+    assert r_simple.headers.get("x-svgbot-price-usd") == "0.01"
 
     # Extract base64url request payload from WWW-Authenticate
     req_b64 = www_simple.split('request="', 1)[1].split('"', 1)[0]
     pad = "=" * ((4 - len(req_b64) % 4) % 4)
     simple_payload = json.loads(base64.urlsafe_b64decode(req_b64 + pad).decode("utf-8"))
-    assert simple_payload["amount"] == "500000"
+    assert simple_payload["amount"] == "10000"
     assert simple_payload["recipient"].lower() == TEST_MPP_RECIPIENT.lower()
 
-    # Complex high-res photo -> higher dynamic amount in MPP challenge
+    # Standard tier (URL + high quality) -> $0.015 = 15000 base units in MPP challenge
+    r_std = client.post(
+        "/api/vectorize",
+        data={"image_url": "https://example.com/logo.png", "quality": "high"},
+    )
+    assert r_std.status_code == 402
+    assert r_std.headers.get("x-svgbot-price-usd") == "0.015"
+    www_std = r_std.headers.get("www-authenticate") or ""
+    req_b64_s = www_std.split('request="', 1)[1].split('"', 1)[0]
+    pad_s = "=" * ((4 - len(req_b64_s) % 4) % 4)
+    std_payload = json.loads(base64.urlsafe_b64decode(req_b64_s + pad_s).decode("utf-8"))
+    assert std_payload["amount"] == "15000"
+
+    # Complex high-res photo -> capped at $0.02 = 20000 base units in MPP challenge
     complex_png = _make_complex_photo_png(1200, 1200)
     r_complex = client.post(
         "/api/vectorize",
@@ -179,12 +192,14 @@ def test_real_pympp_initializes_and_issues_dynamic_complexity_challenges(
         data={"quality": "high"},
     )
     assert r_complex.status_code == 402
+    assert r_complex.headers.get("x-svgbot-price-usd") == "0.02"
     www_complex = r_complex.headers.get("www-authenticate") or ""
     req_b64_c = www_complex.split('request="', 1)[1].split('"', 1)[0]
     pad_c = "=" * ((4 - len(req_b64_c) % 4) % 4)
     complex_payload = json.loads(
         base64.urlsafe_b64decode(req_b64_c + pad_c).decode("utf-8")
     )
+    assert complex_payload["amount"] == "20000"
     assert int(complex_payload["amount"]) > int(simple_payload["amount"])
     quoted = float(r_complex.headers["x-svgbot-price-usd"])
     assert int(complex_payload["amount"]) == int(round(quoted * 1_000_000))
@@ -199,7 +214,7 @@ def test_dual_x402_and_mpp_coexist_on_same_endpoint(
     mpp_fake = _FakeMppEngine(accept_token="tempo-signed-token")
     settings = Settings(
         payments_enabled=True,
-        price_per_conversion_usd="0.50",
+        price_per_conversion_usd="0.01",
         x402_enabled=True,
         x402_evm_address=TEST_EVM_ADDRESS,
         x402_network=TEST_NETWORK,
@@ -245,7 +260,7 @@ def test_dual_x402_and_mpp_coexist_on_same_endpoint(
     )
     assert mpp_paid.status_code == 200, mpp_paid.text
     assert mpp_paid.json()["job_id"] == "test-job-id"
-    assert mpp_paid.headers.get("payment-receipt") == "receipt:0.50"
+    assert mpp_paid.headers.get("payment-receipt") == "receipt:0.01"
     assert mpp_fake.verify_calls == 1
     assert fac.verify_calls == 0
     assert fac.settle_calls == 0
@@ -311,6 +326,9 @@ def test_payments_free_web_ui_rate_limited_tier(
 ):
     """Opt-in PAYMENTS_FREE_WEB_UI allows same-origin web UI requests up to the
     hourly per-IP quota, then falls back to HTTP 402; non-UI requests always get 402."""
+    assert Settings().web_ui_free_rate_limit_per_hour == 3
+    assert Settings().price_per_conversion_usd == "0.01"
+    assert Settings().x402_max_price_usd == "0.02"
     fac = _FakeFacilitator(verify_valid=True, settle_success=True)
     settings = Settings(
         payments_enabled=True,

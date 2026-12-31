@@ -1,6 +1,6 @@
 # SvgBot: Agent API (MPP / x402)
 
-Instructions for autonomous agents paying **$0.50 USD per image conversion** and retrieving fontless SVG output.
+Instructions for autonomous agents paying **$0.01 - $0.02 USD per image conversion** and retrieving fontless SVG output.
 
 ## Discovery
 
@@ -14,11 +14,11 @@ Replace `https://your-host` with your deployed API base URL (e.g. `http://127.0.
 
 ## Pricing
 
-- **Base price: $0.50 USD** (`PRICE_PER_CONVERSION_USD=0.50`), scaling up dynamically with file complexity when `X402_DYNAMIC_PRICING=true` (capped at `X402_MAX_PRICE_USD=2.00`):
-  - `simple` (score `< 0.25`, e.g. clean flat logos): **1.0x** (`$0.50`)
-  - `standard` (score `0.25-0.49`, e.g. detailed multi-color logos / high quality): **1.5x** (`$0.75`)
-  - `complex` (score `0.50-0.74`, e.g. gradient illustrations / high-res art): **2.0x** (`$1.00`)
-  - `ultra` (score `>= 0.75`, e.g. dense high-res photos / ultra-detailed art): **3.0x** (`$1.50`)
+- **Base price: $0.01 USD** (`PRICE_PER_CONVERSION_USD=0.01`), scaling up dynamically with file complexity when `X402_DYNAMIC_PRICING=true` (capped at `X402_MAX_PRICE_USD=0.02`, with 3-decimal USDC sub-cent precision):
+  - `simple` (score `< 0.25`, e.g. clean flat logos): **1.0x** (`$0.01`)
+  - `standard` (score `0.25-0.49`, e.g. detailed multi-color logos / high quality): **1.5x** (`$0.015`)
+  - `complex` (score `0.50-0.74`, e.g. gradient illustrations / high-res art): **2.0x** (`$0.02`)
+  - `ultra` (score `>= 0.75`, e.g. dense high-res photos / ultra-detailed art): **3.0x** (capped at `$0.02`)
 - Complexity is scored deterministically from image kind (`logo` / `illustration` / `photo`), resolution, color/gradient richness, edge density, encoded file size, and requested `quality` tier.
 - Call **`POST /api/estimate`** (free) with the same `file` and `quality` fields to preview the exact tier, score breakdown, and USD price before signing.
 - Every `POST /api/vectorize` response (both `402` challenges and `200` paid responses) also includes `X-SvgBot-Complexity-Tier`, `X-SvgBot-Complexity-Score`, and `X-SvgBot-Price-USD` headers.
@@ -29,7 +29,7 @@ Replace `https://your-host` with your deployed API base URL (e.g. `http://127.0.
 
 ```env
 PAYMENTS_ENABLED=true
-PRICE_PER_CONVERSION_USD=0.50
+PRICE_PER_CONVERSION_USD=0.01
 
 # x402 (EVM USDC exact scheme, dynamic complexity pricing)
 X402_ENABLED=true
@@ -43,7 +43,7 @@ X402_FACILITATOR_API_KEY=
 X402_CDP_API_KEY_ID=
 X402_CDP_API_KEY_SECRET=
 X402_DYNAMIC_PRICING=true
-X402_MAX_PRICE_USD=2.00
+X402_MAX_PRICE_USD=0.02
 
 # MPP (Tempo charge intent; can run alongside x402 on the same endpoint)
 MPP_SECRET_KEY=your_64_char_hex_secret
@@ -56,7 +56,7 @@ MPP_REALM=svg.bot
 # Optional: keep browser web UI free (rate-limited per IP) while agents pay
 PAYMENTS_FREE_WEB_UI=false
 WEB_UI_ALLOWED_ORIGINS=https://svg.bot
-WEB_UI_FREE_RATE_LIMIT_PER_HOUR=10
+WEB_UI_FREE_RATE_LIMIT_PER_HOUR=3
 
 # Dedicated multi-thread + multi-process worker pool
 WORKER_MAX_WORKERS=0
@@ -119,7 +119,7 @@ Confirm readiness via `GET /health`: verify `"payments": true`, `"payment_protoc
 
 ## x402 (HTTP 402 Payment Required)
 
-When `PAYMENTS_ENABLED=true` and `X402_ENABLED=true`, **x402 middleware** protects `POST /api/vectorize` at **$0.50** (exact USDC scheme on the configured EVM network).
+When `PAYMENTS_ENABLED=true` and `X402_ENABLED=true`, **x402 middleware** protects `POST /api/vectorize` starting at **$0.01** up to **$0.02** (exact USDC scheme on the configured EVM network).
 
 ### Agent steps
 
@@ -175,7 +175,7 @@ References: [MPP one-time payments](https://mpp.dev/guides/one-time-payments), [
 ## Unpaid mode and optional free web UI
 
 - When `PAYMENTS_ENABLED=false`, agents can call `POST /api/vectorize` without payment. Discovery lists `price_usd: "0"` and `payment_protocols: []`.
-- When `PAYMENTS_ENABLED=true`, you can optionally set `PAYMENTS_FREE_WEB_UI=true` (plus `WEB_UI_ALLOWED_ORIGINS` and `WEB_UI_FREE_RATE_LIMIT_PER_HOUR`, default `10`) so human visitors on the official browser UI get a rate-limited free quota while automated agents still receive `402 Payment Required` (and once a browser IP exhausts its hourly quota, it also falls back to `402`).
+- When `PAYMENTS_ENABLED=true`, you can optionally set `PAYMENTS_FREE_WEB_UI=true` (plus `WEB_UI_ALLOWED_ORIGINS` and `WEB_UI_FREE_RATE_LIMIT_PER_HOUR`, default `3`) so human visitors on the official browser UI get a rate-limited free quota while automated agents still receive `402 Payment Required` (and once a browser IP exhausts its hourly quota, it also falls back to `402`).
 
 ---
 

@@ -42,7 +42,7 @@ services:
       - key: CORS_ORIGINS
         scope: RUN_TIME
         value: "https://svg.bot,https://www.svg.bot"
-      # Optional: enable x402 payments ($0.50 USDC per conversion)
+      # Optional: enable x402 payments ($0.01-$0.02 USDC per conversion)
       # - key: X402_ENABLED
       #   scope: RUN_TIME
       #   value: "true"

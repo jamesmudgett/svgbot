@@ -20,7 +20,7 @@ def test_discovery():
     assert r.status_code == 200
     body = r.json()
     assert body["name"] == "SvgBot"
-    assert body["price_per_conversion_usd"] == "0.50"
+    assert body["price_per_conversion_usd"] == "0.01"
     assert any(e["path"] == "/api/vectorize" for e in body["endpoints"])
     assert body["documentation_url"].endswith("/.well-known/agent-api")
 
@@ -30,7 +30,7 @@ def test_agent_api():
     assert r.status_code == 200
     body = r.json()
     assert body["service"] == "SvgBot"
-    assert body["payment"]["price_usd"] == "0.50"
+    assert body["payment"]["price_usd"] == "0.01"
     assert any(e["path"] == "/api/vectorize" for e in body["endpoints"])
     assert len(body["workflow"]) >= 3
 

@@ -86,9 +86,9 @@ class Settings(BaseSettings):
     path_smoothing_rdp_tolerance_logo: float = 1.5
     path_smoothing_rdp_tolerance_illustration: float = 0.6
 
-    # Payments ($0.50 base per conversion when enabled)
+    # Payments ($0.01 base up to $0.02 high-quality/complex when enabled)
     payments_enabled: bool = False
-    price_per_conversion_usd: str = "0.50"
+    price_per_conversion_usd: str = "0.01"
 
     # MPP (Tempo charge intent via pympp)
     mpp_secret_key: str = ""
@@ -109,13 +109,13 @@ class Settings(BaseSettings):
     x402_sync_facilitator_on_start: bool = True
     # Dynamic complexity pricing scales base price up for both x402 and MPP
     x402_dynamic_pricing: bool = True
-    x402_max_price_usd: str = "2.00"
+    x402_max_price_usd: str = "0.02"
 
     # Optional rate-limited free tier for browser users on the official web UI
     # (strictly off by default so PAYMENTS_ENABLED=true fails closed everywhere)
     payments_free_web_ui: bool = False
     web_ui_allowed_origins: str = ""
-    web_ui_free_rate_limit_per_hour: int = 10
+    web_ui_free_rate_limit_per_hour: int = 3
 
     # Dedicated worker pool (keeps vectorization off the main FastAPI event loop)
     # 0 = auto: min(4, max(1, cpu_count - 1)) so at least 1 core stays free for HTTP I/O
