@@ -182,9 +182,11 @@ docker compose up --build
 
 ---
 
-## Agent API (x402 + MPP) and dynamic complexity pricing
+## Agent API (AWS Billing, USDC and MPP) and dynamic complexity pricing
 
-Both **x402** (`x402[fastapi,evm]`) and **MPP** (`pympp>=0.35.0`) are bundled in `backend/requirements.txt` and `backend/Dockerfile` and can run **standalone or simultaneously** on `POST /api/vectorize`. When both are enabled, unpaid `402` responses advertise both `PAYMENT-REQUIRED` (x402) and `WWW-Authenticate: Payment ...` (MPP), and agents can pay with either protocol without interference. Full agent instructions: [docs/AGENT_API.md](docs/AGENT_API.md).
+`POST /api/vectorize` accepts **AWS Billing** through AWS Marketplace Agentic Commerce, **USDC** on EVM, and **MPP** on Tempo. Enable any combination. Unpaid `402` responses advertise the x402 options (`aws:base` and/or EVM) in `PAYMENT-REQUIRED` and MPP in `WWW-Authenticate: Payment ...`.
+
+Agents with an AgentCore AWS Billing connector can pay in USD on their AWS bill without a wallet. SvgBot can stay on DigitalOcean. This option is off by default and requires a Marketplace product, an EC quote-signing key and a shared Redis or Valkey store. See [AWS Billing setup and buyer flow](docs/AGENT_API.md#aws-billing) before enabling payments.
 
 ### Complexity pricing tiers
 
@@ -199,7 +201,7 @@ Pricing starts at **`$0.01` USD** (`PRICE_PER_CONVERSION_USD`) and scales dynami
 
 - **Free pre-quote:** Call `POST /api/estimate` with the same `file` and `quality` fields to preview the exact tier, score breakdown, and USD price before signing a payment.
 - **Transparent headers:** Both `402` challenges and `200` paid responses include `X-SvgBot-Complexity-Tier`, `X-SvgBot-Complexity-Score`, and `X-SvgBot-Price-USD` (exposed via CORS alongside `PAYMENT-REQUIRED`, `PAYMENT-RESPONSE`, `WWW-Authenticate`, and `Payment-Receipt`).
-- **Anti-underpayment protection:** Complexity is re-evaluated on every paid retry, so signing a cheap quote and swapping in a more complex file is rejected with HTTP `402` and never settled.
+- **Anti-underpayment protection:** Complexity is re-evaluated on every paid retry. AWS quotes also bind the image and options. AWS captures payment when issuing a token, before SvgBot accepts the retry.
 - **Optional free web UI tier:** Set `PAYMENTS_FREE_WEB_UI=true` (with `WEB_UI_ALLOWED_ORIGINS` and `WEB_UI_FREE_RATE_LIMIT_PER_HOUR`, default `3`) to keep the browser UI free up to an hourly per-IP cap while agents pay on the API.
 - **Coinbase CDP mainnet auth:** Set `X402_CDP_API_KEY_ID` and `X402_CDP_API_KEY_SECRET` (with optional `cdp-sdk` installed) to authenticate automatically against `https://api.cdp.coinbase.com/platform/v2/x402` for Base mainnet (`eip155:8453`).
 
@@ -244,7 +246,8 @@ WEB_UI_FREE_RATE_LIMIT_PER_HOUR=3
 | GET | `/api/jobs/{id}/svg` | Download SVG (`image/svg+xml`) |
 | GET | `/.well-known/agent-api` | Agent API instructions and dynamic pricing schedule (JSON) |
 | GET | `/.well-known/mpp-discovery` | Payment discovery document |
-| GET | `/health` | Health, payment readiness (x402 + MPP), pricing tiers, and worker pool telemetry |
+| GET | `/.well-known/jwks.json` | Seller public key for AWS Marketplace, when configured |
+| GET | `/health` | Health, payment configuration, pricing tiers, and worker pool telemetry |
 
 ---
 

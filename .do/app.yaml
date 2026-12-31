@@ -78,6 +78,9 @@ services:
       - key: CORS_ORIGINS
         scope: RUN_TIME
         value: "*"
+      # Optional AWS Billing: use the AWS_BILLING_* runtime settings from
+      # app.api.yaml with AWS_BILLING_ENDPOINT=https://svg.bot/api/vectorize.
+      # See docs/AGENT_API.md for Marketplace and secret configuration.
       # Optional: enable x402 and/or MPP payments (both can run simultaneously)
       # - key: X402_ENABLED
       #   scope: RUN_TIME
