@@ -5,10 +5,15 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "l10n": "node scripts/l10n.mjs",
+    "prebuild": "npm run l10n",
     "build": "tsc -b && vite build",
+    "postbuild": "node scripts/static-routes.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@fontsource-variable/plus-jakarta-sans": "^6.0.2",
+    "lucide-react": "^1.98.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^7.15.1"

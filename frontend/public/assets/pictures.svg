@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 216 116" fill="none">
+  <defs>
+    <filter id="shadow" x="-40%" y="-40%" width="180%" height="200%">
+      <feDropShadow dy="4" stdDeviation="3" flood-color="#193b38" flood-opacity=".16"/>
+      <feDropShadow dy="1" stdDeviation=".6" flood-color="#193b38" flood-opacity=".14"/>
+    </filter>
+    <clipPath id="frame"><rect x="66" y="15" width="84" height="72" rx="5"/></clipPath>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#79c9f9"/><stop offset="1" stop-color="#fffbca"/>
+    </linearGradient>
+    <path id="star" d="M0-10Q1-1 8 0Q1 1 0 10Q-1 1-8 0Q-1-1 0-10Z"/>
+  </defs>
+  <g transform="rotate(-16 77 65)">
+    <rect x="34" y="26" width="86" height="74" rx="9" fill="white" filter="url(#shadow)"/>
+    <rect x="39" y="31" width="76" height="64" rx="5" fill="#ffd792"/>
+    <circle cx="58" cy="47" r="8" fill="#fff4ce"/>
+    <path d="M39 69L56 60 78 78V95H44Q39 95 39 90" fill="#fa9464"/>
+    <path d="M39 82Q54 76 66 63L88 95H44Q39 95 39 90" fill="#e36240"/>
+  </g>
+  <g transform="rotate(15 142 65)">
+    <rect x="98" y="23" width="86" height="76" rx="9" fill="white" filter="url(#shadow)"/>
+    <rect x="103" y="28" width="76" height="66" rx="5" fill="#b5a5fa"/>
+    <path d="M179 53Q164 53 139 79V94H174Q179 94 179 89" fill="#8b73e9"/>
+    <path d="M179 76Q165 80 148 70V94H174Q179 94 179 89" fill="#6752bb"/>
+    <use href="#star" transform="translate(165 43) scale(.65)" fill="#fff"/>
+  </g>
+  <rect x="60" y="9" width="96" height="84" rx="10" fill="white" filter="url(#shadow)"/>
+  <g clip-path="url(#frame)">
+    <path fill="url(#sky)" d="M66 15H150V87H66Z"/>
+    <circle cx="124" cy="35" r="11" fill="#ffcf52"/>
+    <path d="M72 35Q74 31 78 31Q84 20 91 31Q96 30 99 35M132 44Q134 41 138 41Q144 33 149 44" fill="white"/>
+    <path d="M62 69L90 40Q93 37 96 40L122 67 138 50 160 70V90H62" fill="#238378"/>
+    <path d="M80 50L90 40Q93 37 96 40L106 50 98 48 94 53 89 48" fill="#f1fff7"/>
+    <path d="M65 60Q96 50 122 72L151 89H65" fill="#91d769"/>
+    <path d="M69 90Q106 55 160 55V90" fill="#26ad83"/>
+    <path d="M65 71Q94 67 130 90H65M113 90Q129 72 152 68V90" fill="#066354"/>
+  </g>
+  <g stroke="#22443e" stroke-width="2.6" stroke-linecap="round">
+    <path d="M38 26L31 19M51 20L49 12M28 39L19 37"/>
+  </g>
+  <use href="#star" transform="translate(177 17)" fill="#ff9d37"/>
+  <use href="#star" transform="translate(197 35) scale(.56)" fill="#117966"/>
+  <use href="#star" transform="translate(17 78) scale(.68)" fill="#ffad37"/>
+  <circle cx="148" cy="84" r="19" fill="#fff" filter="url(#shadow)"/>
+  <circle cx="148" cy="84" r="16" fill="#087460"/>
+  <path d="M148 92V76M141 83L148 76 155 83" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
