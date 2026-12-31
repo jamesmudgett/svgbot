@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import SvgPreview from "./SvgPreview";
+import { useTranslate } from "../i18n";
 
 type Props = {
   beforeSrc: string;
-  beforeCrossOrigin?: "anonymous";
   afterSvg: string;
 };
 
 export default function BeforeAfterCompare({
   beforeSrc,
-  beforeCrossOrigin,
   afterSvg,
 }: Props) {
+  const t = useTranslate();
   const [position, setPosition] = useState(50);
   const containerRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
@@ -61,7 +61,16 @@ export default function BeforeAfterCompare({
       onPointerDown={onPointerDown}
       onClick={(event) => event.stopPropagation()}
       role="slider"
-      aria-label="Compare original and vector preview"
+      tabIndex={0}
+      aria-label={t("compare")}
+      onKeyDown={event => {
+        if (event.key === "Home") setPosition(0);
+        else if (event.key === "End") setPosition(100);
+        else if (event.key === "ArrowLeft") setPosition(p => Math.max(0, p - 5));
+        else if (event.key === "ArrowRight") setPosition(p => Math.min(100, p + 5));
+        else return;
+        event.preventDefault();
+      }}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(position)}
@@ -69,8 +78,7 @@ export default function BeforeAfterCompare({
       <img
         className="before-after-media"
         src={beforeSrc}
-        alt="Original"
-        crossOrigin={beforeCrossOrigin}
+        alt={t("original")}
         draggable={false}
       />
       <div
@@ -93,8 +101,8 @@ export default function BeforeAfterCompare({
           </svg>
         </span>
       </div>
-      <span className="before-after-label before-after-label-before">Original</span>
-      <span className="before-after-label before-after-label-after">Vector</span>
+      <span className="before-after-label before-after-label-before">{t("original")}</span>
+      <span className="before-after-label before-after-label-after">{t("vector")}</span>
     </div>
   );
 }

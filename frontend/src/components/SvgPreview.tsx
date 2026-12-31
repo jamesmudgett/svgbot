@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useTranslate } from "../i18n";
 
 /** Prepare SVG for browser preview (fix backend ns0: prefixes, add viewBox). */
 export function normalizeSvgForPreview(svg: string): string {
@@ -41,6 +42,7 @@ type Props = {
 
 /** Renders SVG via blob URL; use with `.preview-media` inside a sized frame to match the upload preview. */
 export default function SvgPreview({ svg, className = "preview-media" }: Props) {
+  const t = useTranslate();
   const [src, setSrc] = useState<string>("");
 
   useEffect(() => {
@@ -57,6 +59,6 @@ export default function SvgPreview({ svg, className = "preview-media" }: Props) 
   }
 
   return (
-    <img className={className} src={src} alt="Vector preview" />
+    <img className={className} src={src} alt={t("vector")} />
   );
 }
