@@ -284,6 +284,48 @@ def test_three_options_share_one_challenge(
     assert facilitator.verify_calls == facilitator.settle_calls == 1
 
 
+@pytest.mark.parametrize(
+    ("quality", "tier", "price", "units"),
+    [("standard", "complex", "0.02", "20000"), ("high", "ultra", "0.03", "30000")],
+)
+def test_shared_complex_and_ultra_quotes(
+    monkeypatch, settings, gradient_png, quality, tier, price, units
+):
+    settings.x402_enabled = True
+    settings.x402_evm_address = TEST_EVM_ADDRESS
+    mpp = _FakeMppEngine()
+    app, _ = _build_app(
+        monkeypatch,
+        settings=settings,
+        x402_facilitator=_FakeFacilitator(),
+        mpp_override=mpp,
+    )
+    app.state.aws_billing.store = Store()
+    client = TestClient(app)
+    response = client.post(
+        PATH, files={"file": ("gradient.png", gradient_png)}, data={"quality": quality}
+    )
+    evm, aws = challenge(response)["accepts"]
+    assert response.headers["x-svgbot-complexity-tier"] == tier
+    assert evm["amount"] == units
+    assert mpp.amounts_seen == [price]
+    assert aws["amount"] == price
+    (jwk,) = client.get("/.well-known/jwks.json").json()["keys"]
+    claims = jwt.decode(
+        aws["extra"]["quoteToken"],
+        jwt.PyJWK(jwk).key,
+        algorithms=["ES384"],
+        audience="aws:marketplace",
+        issuer=ENDPOINT,
+    )
+    assert claims["price"] == {"amount": price, "currency": "USD"}
+    billing = client.get("/.well-known/agent-api").json()["payment"]["aws_billing"]
+    assert billing["max_price_usd"] == "0.03"
+    assert {row["tier"]: row["price_usd"] for row in billing["pricing_tiers"]}[
+        tier
+    ] == price
+
+
 def test_invalid_setup_fails_closed(monkeypatch, settings):
     settings.aws_billing_endpoint = "http://api.svg.bot/api/vectorize"
     app, status = _build_app(monkeypatch, settings=settings)

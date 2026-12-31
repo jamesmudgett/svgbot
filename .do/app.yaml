@@ -102,7 +102,7 @@ services:
       #   value: "true"
       # - key: X402_MAX_PRICE_USD
       #   scope: RUN_TIME
-      #   value: "0.02"
+      #   value: "0.03"
       # Optional: MPP (Tempo charge)
       # - key: MPP_SECRET_KEY
       #   scope: RUN_TIME

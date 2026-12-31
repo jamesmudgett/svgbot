@@ -42,6 +42,10 @@ services:
       - key: CORS_ORIGINS
         scope: RUN_TIME
         value: "https://svg.bot,https://www.svg.bot"
+      # Optional shared price cap for AWS Billing, USDC and MPP.
+      # - key: X402_MAX_PRICE_USD
+      #   scope: RUN_TIME
+      #   value: "0.03"
       # Optional AWS Marketplace Agentic Commerce. Set PAYMENTS_ENABLED=true
       # and supply both secrets in App Platform. See docs/AGENT_API.md.
       # - key: AWS_BILLING_ENABLED
@@ -62,7 +66,7 @@ services:
       # - key: AWS_BILLING_REDIS_URL
       #   scope: RUN_TIME
       #   type: SECRET
-      # Optional: enable x402 payments ($0.01-$0.02 USDC per conversion)
+      # Optional: enable x402 payments ($0.01-$0.03 USDC per conversion)
       # - key: X402_ENABLED
       #   scope: RUN_TIME
       #   value: "true"

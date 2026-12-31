@@ -1,6 +1,6 @@
 # SvgBot: Agent API (AWS Billing, USDC and MPP)
 
-Instructions for autonomous agents paying **$0.01 - $0.02 USD per image conversion** and retrieving fontless SVG output.
+Instructions for autonomous agents paying **$0.01 - $0.03 USD per image conversion** by default and retrieving fontless SVG output.
 
 ## Discovery
 
@@ -15,12 +15,13 @@ Replace `https://your-host` with your deployed API base URL (e.g. `http://127.0.
 
 ## Pricing
 
-- **Base price: $0.01 USD** (`PRICE_PER_CONVERSION_USD=0.01`), scaling up dynamically with file complexity when `X402_DYNAMIC_PRICING=true` (capped at `X402_MAX_PRICE_USD=0.02`, with 3-decimal USDC sub-cent precision):
+- **Base price: $0.01 USD** (`PRICE_PER_CONVERSION_USD=0.01`), scaling up dynamically with file complexity when `X402_DYNAMIC_PRICING=true` (capped at `X402_MAX_PRICE_USD=0.03` for both x402 and MPP):
   - `simple` (score `< 0.25`, e.g. clean flat logos): **1.0x** (`$0.01`)
-  - `standard` (score `0.25-0.49`, e.g. detailed multi-color logos / high quality): **1.5x** (`$0.015`)
-  - `complex` (score `0.50-0.74`, e.g. gradient illustrations / high-res art): **2.0x** (`$0.02`)
-  - `ultra` (score `>= 0.75`, e.g. dense high-res photos / ultra-detailed art): **3.0x** (capped at `$0.02`)
+  - `standard` (score `0.25 to < 0.50`, e.g. detailed multi-color logos): **1.5x** (`$0.015`)
+  - `complex` (score `0.50 to < 0.75`, e.g. gradient illustrations / high-res art): **2.0x** (`$0.02`)
+  - `ultra` (score `>= 0.75`, e.g. dense high-res photos / ultra-detailed art): **3.0x** (`$0.03`)
 - Complexity is scored deterministically from image kind (`logo` / `illustration` / `photo`), resolution, color/gradient richness, edge density, encoded file size, and requested `quality` tier.
+- `quality=high` adds 0.14 to the score. Ultra is a billing tier, not a `quality` option. URL-only requests use a fallback score of 0.15 before the quality adjustment.
 - Call **`POST /api/estimate`** (free) with the same `file` and `quality` fields to preview the exact tier, score breakdown, and USD price before signing.
 - Every `POST /api/vectorize` response (both `402` challenges and `200` paid responses) also includes `X-SvgBot-Complexity-Tier`, `X-SvgBot-Complexity-Score`, and `X-SvgBot-Price-USD` headers.
 - Poll and download endpoints are **free** after the job is created.
@@ -44,7 +45,7 @@ X402_FACILITATOR_API_KEY=
 X402_CDP_API_KEY_ID=
 X402_CDP_API_KEY_SECRET=
 X402_DYNAMIC_PRICING=true
-X402_MAX_PRICE_USD=0.02
+X402_MAX_PRICE_USD=0.03
 
 # MPP (Tempo charge intent; can run alongside x402 on the same endpoint)
 MPP_SECRET_KEY=your_64_char_hex_secret
@@ -90,7 +91,7 @@ AWS_BILLING_KEY_ID=svgbot-1
 # and AWS_BILLING_REDIS_URL (rediss://...).
 ```
 
-5. Register that exact HTTPS endpoint, an estimated price of `0.01 to 0.02` USD for the default tiers, and `https://api.svg.bot/.well-known/jwks.json` as the [public key source](https://docs.aws.amazon.com/marketplace/latest/userguide/agentic-commerce-signing-key.html). Use your own hostname for both URLs. Serve the JWKS directly without redirects. Allow outbound HTTPS to `agenticcommerce-marketplace.us-east-1.api.aws` for AWS public keys. Rate-limit the endpoint at ingress and preserve payment and DPoP headers without logging them.
+5. Register that exact HTTPS endpoint, an estimated price of `0.01 to 0.03` USD for the default tiers, and `https://api.svg.bot/.well-known/jwks.json` as the [public key source](https://docs.aws.amazon.com/marketplace/latest/userguide/agentic-commerce-signing-key.html). Use your own hostname for both URLs. Serve the JWKS directly without redirects. Allow outbound HTTPS to `agenticcommerce-marketplace.us-east-1.api.aws` for AWS public keys. Rate-limit the endpoint at ingress and preserve payment and DPoP headers without logging them.
 6. Verify `/health` lists `aws_billing` as configured, then check a valid unpaid conversion returns an `aws:base` option. Configuration alone does not prove store connectivity or Marketplace approval. Test a purchase with an allowlisted buyer before publishing. A real `ProcessPayment` call can incur charges.
 
 The backend uses the [AWS seller SDK](https://pypi.org/project/fiat-extension-for-x402/). Quotes expire after five minutes and bind the product, endpoint, price, file contents or URL, and conversion options. For URLs, the remote bytes are fetched only when the job runs. AWS verifies the seller signature; SvgBot checks AWS's signed token, the embedded quote and any DPoP binding. Each verified payment ID and proof ID is claimed atomically across replicas. Only the active seller key is served, so drain outstanding quotes before rotating keys.
@@ -166,7 +167,7 @@ For offline testing, run `python -m pytest tests/unit/test_aws_billing.py` from 
 
 ## x402 USDC (HTTP 402 Payment Required)
 
-When `PAYMENTS_ENABLED=true` and `X402_ENABLED=true`, **x402 middleware** protects `POST /api/vectorize` starting at **$0.01** up to **$0.02** (exact USDC scheme on the configured EVM network).
+When `PAYMENTS_ENABLED=true` and `X402_ENABLED=true`, **x402 middleware** protects `POST /api/vectorize` starting at **$0.01** up to **$0.03** by default (exact USDC scheme on the configured EVM network).
 
 ### Agent steps
 

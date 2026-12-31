@@ -132,7 +132,6 @@ def test_real_pympp_initializes_and_issues_dynamic_complexity_challenges(
         price_per_conversion_usd="0.01",
         x402_enabled=False,
         x402_dynamic_pricing=True,
-        x402_max_price_usd="0.02",
         mpp_secret_key=TEST_MPP_SECRET,
         mpp_tempo_recipient=TEST_MPP_RECIPIENT,
         mpp_tempo_currency=TEST_MPP_CURRENCY,
@@ -184,7 +183,7 @@ def test_real_pympp_initializes_and_issues_dynamic_complexity_challenges(
     std_payload = json.loads(base64.urlsafe_b64decode(req_b64_s + pad_s).decode("utf-8"))
     assert std_payload["amount"] == "15000"
 
-    # Complex high-res photo -> capped at $0.02 = 20000 base units in MPP challenge
+    # Ultra high-res photo -> $0.03 = 30000 base units in MPP challenge
     complex_png = _make_complex_photo_png(1200, 1200)
     r_complex = client.post(
         "/api/vectorize",
@@ -192,14 +191,15 @@ def test_real_pympp_initializes_and_issues_dynamic_complexity_challenges(
         data={"quality": "high"},
     )
     assert r_complex.status_code == 402
-    assert r_complex.headers.get("x-svgbot-price-usd") == "0.02"
+    assert r_complex.headers["x-svgbot-complexity-tier"] == "ultra"
+    assert r_complex.headers["x-svgbot-price-usd"] == "0.03"
     www_complex = r_complex.headers.get("www-authenticate") or ""
     req_b64_c = www_complex.split('request="', 1)[1].split('"', 1)[0]
     pad_c = "=" * ((4 - len(req_b64_c) % 4) % 4)
     complex_payload = json.loads(
         base64.urlsafe_b64decode(req_b64_c + pad_c).decode("utf-8")
     )
-    assert complex_payload["amount"] == "20000"
+    assert complex_payload["amount"] == "30000"
     assert int(complex_payload["amount"]) > int(simple_payload["amount"])
     quoted = float(r_complex.headers["x-svgbot-price-usd"])
     assert int(complex_payload["amount"]) == int(round(quoted * 1_000_000))
@@ -236,8 +236,15 @@ def test_dual_x402_and_mpp_coexist_on_same_endpoint(
     disc = client.get("/.well-known/mpp-discovery").json()
     assert set(disc["payment_protocols"]) == {"x402", "mpp"}
     agent_doc = client.get("/.well-known/agent-api").json()
-    assert agent_doc["payment"]["mpp"]["dynamic_pricing"] is True
-    assert agent_doc["payment"]["x402"]["dynamic_pricing"] is True
+    tiers = client.get("/health").json()["x402"]["pricing_tiers"]
+    assert {row["tier"]: row["price_usd"] for row in tiers} == {
+        "simple": "0.01", "standard": "0.015", "complex": "0.02", "ultra": "0.03",
+    }
+    for protocol in ("mpp", "x402"):
+        payment = agent_doc["payment"][protocol]
+        assert payment["dynamic_pricing"] is True
+        assert payment["max_price_usd"] == "0.03"
+        assert payment["pricing_tiers"] == tiers
 
     # 2. Unpaid POST returns 402 carrying BOTH PAYMENT-REQUIRED and WWW-Authenticate
     unpaid = client.post(
@@ -329,7 +336,6 @@ def test_payments_free_web_ui_rate_limited_tier(
     hourly per-IP quota, then falls back to HTTP 402; non-UI requests always get 402."""
     assert Settings().web_ui_free_rate_limit_per_hour == 3
     assert Settings().price_per_conversion_usd == "0.01"
-    assert Settings().x402_max_price_usd == "0.02"
     fac = _FakeFacilitator(verify_valid=True, settle_success=True)
     settings = Settings(
         payments_enabled=True,

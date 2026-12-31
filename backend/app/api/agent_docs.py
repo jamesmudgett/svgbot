@@ -154,6 +154,9 @@ def build_agent_api(request: Request) -> AgentApiDocument:
             "payment_type": "AWS_BILLING_X402",
             "payment_instrument_id": "aws.agentcorepayments.awsbilling.v1",
             "dynamic_pricing": settings.x402_dynamic_pricing,
+            "base_price_usd": price,
+            "max_price_usd": settings.x402_max_price_usd,
+            "pricing_tiers": pricing_tiers_summary(settings),
             "estimate_endpoint": f"{base}/api/estimate",
             "client_docs": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/payments-process-payment.html",
             "steps": [
@@ -169,7 +172,8 @@ def build_agent_api(request: Request) -> AgentApiDocument:
     ]
     if payments_on:
         workflow.append(
-            f"POST {base}/api/vectorize (multipart), then retry with one advertised payment method for the quoted price."
+            f"POST {base}/api/estimate to preview the price. POST {base}/api/vectorize "
+            "(multipart) and retry with one advertised payment method for the exact amount in the 402 challenge."
         )
     else:
         workflow.append(
@@ -226,7 +230,7 @@ def build_agent_api(request: Request) -> AgentApiDocument:
                 payment_required=False,
                 description=(
                     "Free complexity estimator. Send the same file/quality fields as "
-                    "/api/vectorize to preview tier, score, and exact x402 USD price."
+                    "/api/vectorize to preview tier, score, and exact x402 or MPP USD price."
                 ),
             ),
             AgentApiEndpoint(
@@ -237,7 +241,7 @@ def build_agent_api(request: Request) -> AgentApiDocument:
                 description=(
                     "Start conversion. Multipart fields: file (or image_url), quality (standard|high), "
                     "engine (auto|vtracer|vtracer_smooth|vtracer_mono, default auto), "
-                    "fontless (true|false). Dynamic x402 pricing scales from base price by file complexity. "
+                    "fontless (true|false). Dynamic x402 and MPP pricing scales from base price by file complexity. "
                     "Returns { job_id }."
                 ),
             ),

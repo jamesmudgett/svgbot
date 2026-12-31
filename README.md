@@ -190,14 +190,16 @@ Agents with an AgentCore AWS Billing connector can pay in USD on their AWS bill 
 
 ### Complexity pricing tiers
 
-Pricing starts at **`$0.01` USD** (`PRICE_PER_CONVERSION_USD`) and scales dynamically with file complexity up to `X402_MAX_PRICE_USD` (default `$0.02`) for both x402 and MPP, preserving 3-decimal USDC sub-cent steps (`$0.01`, `$0.015`, `$0.02`). Before challenging or verifying payment, SvgBot runs a fast (~3-6 ms on a 256 px thumbnail) deterministic complexity scorer over 6 factors: image kind (`logo` / `illustration` / `photo`), pixel resolution, CIELAB palette/gradient richness, edge density, encoded file size, and requested `quality` tier (`standard` vs. `high`).
+Pricing starts at **`$0.01` USD** (`PRICE_PER_CONVERSION_USD`) and scales with file complexity up to `X402_MAX_PRICE_USD` (default `$0.03`) for both x402 and MPP. Before requesting payment, SvgBot scores image kind, resolution, palette and gradients, edge density, file size and requested quality. High quality increases the refinement budget and adds 0.14 to the score. Ultra is a billing tier, not a quality setting.
 
-| Tier | Score range | Multiplier | Price (at `$0.01` base, `$0.02` cap) | Typical inputs |
+| Tier | Score | Multiplier | Price (at `$0.01` base, `$0.03` cap) | Typical inputs |
 |------|-------------|------------|--------------------------------------|----------------|
-| `simple` | `0.00 - 0.24` | `1.0x` | `$0.01` | Clean 1-4 color flat logos at standard quality |
-| `standard` | `0.25 - 0.49` | `1.5x` | `$0.015` | Detailed multi-color logos or high-quality mode |
-| `complex` | `0.50 - 0.74` | `2.0x` | `$0.02` | Smooth gradient illustrations, high-res artwork |
-| `ultra` | `0.75 - 1.00` | `3.0x` (capped) | `$0.02` | Dense high-resolution photos or ultra-detailed art |
+| `simple` | `< 0.25` | `1.0x` | `$0.01` | Clean 1-4 color flat logos at standard quality |
+| `standard` | `0.25 to < 0.50` | `1.5x` | `$0.015` | Detailed multi-color logos |
+| `complex` | `0.50 to < 0.75` | `2.0x` | `$0.02` | Smooth gradient illustrations, high-res artwork |
+| `ultra` | `>= 0.75` | `3.0x` | `$0.03` | Dense high-resolution photos or ultra-detailed art |
+
+If your deployment pins the previous `$0.02` cap, set `X402_MAX_PRICE_USD=0.03` or remove the override to enable the Ultra premium. Check `/health` for the effective `x402.pricing_tiers`. URL-only requests use a fallback quote without fetching the image, so they do not reach Ultra.
 
 - **Free pre-quote:** Call `POST /api/estimate` with the same `file` and `quality` fields to preview the exact tier, score breakdown, and USD price before signing a payment.
 - **Transparent headers:** Both `402` challenges and `200` paid responses include `X-SvgBot-Complexity-Tier`, `X-SvgBot-Complexity-Score`, and `X-SvgBot-Price-USD` (exposed via CORS alongside `PAYMENT-REQUIRED`, `PAYMENT-RESPONSE`, `WWW-Authenticate`, and `Payment-Receipt`).
@@ -220,7 +222,7 @@ X402_FACILITATOR_API_KEY=                      # optional Bearer token
 X402_CDP_API_KEY_ID=                           # optional Coinbase CDP mainnet JWT auth
 X402_CDP_API_KEY_SECRET=
 X402_DYNAMIC_PRICING=true                      # false for flat base price
-X402_MAX_PRICE_USD=0.02
+X402_MAX_PRICE_USD=0.03
 
 # MPP (Tempo charge intent; runs alongside x402 or standalone)
 MPP_SECRET_KEY=                                # e.g. openssl rand -hex 32
