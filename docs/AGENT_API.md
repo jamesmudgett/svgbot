@@ -14,10 +14,16 @@ Replace `https://your-host` with your deployed API base URL (e.g. `http://127.0.
 
 ## Pricing
 
-- **$0.50 per conversion**: one charge per successful `POST /api/vectorize` (quality tier does not change price).
-- Configure on the server: `PRICE_PER_CONVERSION_USD=0.50` (default).
+- **Base price: $0.50 USD** (`PRICE_PER_CONVERSION_USD=0.50`), scaling up dynamically with file complexity when `X402_DYNAMIC_PRICING=true` (capped at `X402_MAX_PRICE_USD=2.00`):
+  - `simple` (score `< 0.25`, e.g. clean flat logos): **1.0x** (`$0.50`)
+  - `standard` (score `0.25-0.49`, e.g. detailed multi-color logos / high quality): **1.5x** (`$0.75`)
+  - `complex` (score `0.50-0.74`, e.g. gradient illustrations / high-res art): **2.0x** (`$1.00`)
+  - `ultra` (score `>= 0.75`, e.g. dense high-res photos / ultra-detailed art): **3.0x** (`$1.50`)
+- Complexity is scored deterministically from image kind (`logo` / `illustration` / `photo`), resolution, color/gradient richness, edge density, encoded file size, and requested `quality` tier.
+- Call **`POST /api/estimate`** (free) with the same `file` and `quality` fields to preview the exact tier, score breakdown, and USD price before signing.
+- Every `POST /api/vectorize` response (both `402` challenges and `200` paid responses) also includes `X-SvgBot-Complexity-Tier`, `X-SvgBot-Complexity-Score`, and `X-SvgBot-Price-USD` headers.
 - Poll and download endpoints are **free** after the job is created.
-- Invalid requests (such as 400 missing file or 413 oversized photo) are not settled.
+- Invalid requests (such as 400 missing file, 413 oversized photo, or 503 worker queue full) are not settled.
 
 ## Enable payments (server operator)
 
@@ -25,7 +31,7 @@ Replace `https://your-host` with your deployed API base URL (e.g. `http://127.0.
 PAYMENTS_ENABLED=true
 PRICE_PER_CONVERSION_USD=0.50
 
-# x402 (EVM USDC exact scheme)
+# x402 (EVM USDC exact scheme, dynamic complexity pricing)
 X402_ENABLED=true
 X402_EVM_ADDRESS=0x...
 # Base Sepolia testnet (supported by https://x402.org/facilitator):
@@ -33,6 +39,13 @@ X402_NETWORK=eip155:84532
 X402_FACILITATOR_URL=https://x402.org/facilitator
 # Optional Bearer token if using an authenticated facilitator (e.g. mainnet):
 X402_FACILITATOR_API_KEY=
+X402_DYNAMIC_PRICING=true
+X402_MAX_PRICE_USD=2.00
+
+# Dedicated multi-thread + multi-process worker pool
+WORKER_MAX_WORKERS=0
+WORKER_MAX_QUEUE_SIZE=64
+WORKER_EXECUTION_MODE=process
 
 # MPP (Tempo), optional
 MPP_SECRET_KEY=sk_...
@@ -65,7 +78,7 @@ Confirm readiness via `GET /health`: verify `"payments": true`, `"payment_protoc
 | `file` | file | required (or `image_url`) | PNG, JPEG, WebP, etc. (max 20 MB) |
 | `image_url` | string | optional | Direct public URL to an image when not uploading `file` |
 | `quality` | string | `standard` | `standard` or `high` |
-| `engine` | string | `auto` | `auto` (default), `vtracer_smooth`, `vtracer_mono`, `vtracer`, `starvector` |
+| `engine` | string | `auto` | `auto` (default), `vtracer_smooth`, `vtracer_mono`, `vtracer` |
 | `fontless` | string | `true` | Strip text elements from SVG |
 
 **Response (200):**
@@ -162,7 +175,7 @@ When `PAYMENTS_ENABLED=false`, agents can call `POST /api/vectorize` without pay
 | Code | Meaning |
 |------|---------|
 | 402 | Payment required, invalid signature, or settlement failed |
-| 503 | Payments enabled on server, but no payment processor is active |
+| 503 | Payments enabled with no active processor, or worker queue is full (check `Retry-After`) |
 | 413 | File too large or photo exceeds dimension limit |
 | 409 | SVG not ready (job still running) |
 | 404 | Unknown job_id |

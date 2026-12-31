@@ -6,22 +6,102 @@ import logging
 import re
 from typing import Any
 
-from fastapi import FastAPI
+import anyio
+from fastapi import FastAPI, Request
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
 from app.config import Settings, get_settings
+from app.payments.pricing import (
+    ComplexityQuote,
+    estimate_complexity,
+    pricing_tiers_summary,
+)
 
 logger = logging.getLogger(__name__)
 
 _EVM_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
+_VECTORIZE_PATH = "/api/vectorize"
+
+
+def _make_replay_receive(body: bytes):
+    sent = False
+
+    async def _receive() -> dict[str, Any]:
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    return _receive
+
+
+async def _extract_vectorize_inputs(
+    request: Request,
+    *,
+    max_bytes: int,
+) -> tuple[bytes | None, bool, str]:
+    """Read and parse multipart/form-data from ``request`` without consuming downstream body.
+
+    Starlette's ``BaseHTTPMiddleware`` wraps ``request`` in ``_CachedRequest``,
+    so awaiting ``request.body()`` caches the bytes and replays them intact to
+    the downstream FastAPI endpoint.
+    """
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > max_bytes + (1024 * 1024):
+                return None, False, "standard"
+        except ValueError:
+            pass
+
+    body = await request.body()
+    if not body or len(body) > max_bytes + (1024 * 1024):
+        return None, False, "standard"
+
+    content_type = (request.headers.get("content-type") or "").lower()
+    if (
+        "multipart/form-data" not in content_type
+        and "application/x-www-form-urlencoded" not in content_type
+    ):
+        return None, False, "standard"
+
+    tmp_request = Request(request.scope, receive=_make_replay_receive(body))
+    form = None
+    try:
+        form = await tmp_request.form()
+        quality_raw = form.get("quality")
+        quality = str(quality_raw).strip() if quality_raw is not None else "standard"
+        image_url_raw = form.get("image_url")
+        has_url = bool(image_url_raw and str(image_url_raw).strip())
+
+        image_bytes: bytes | None = None
+        upload = form.get("file")
+        if upload is not None and hasattr(upload, "read"):
+            filename = getattr(upload, "filename", None)
+            if filename:
+                raw = await upload.read()
+                if raw:
+                    image_bytes = raw
+        return image_bytes, has_url, quality
+    except Exception as exc:
+        logger.debug("x402 pricing pre-parse skipped (%s)", exc)
+        return None, False, "standard"
+    finally:
+        if form is not None:
+            try:
+                await form.close()
+            except Exception:
+                pass
 
 
 class _X402Middleware(BaseHTTPMiddleware):
     """Starlette ASGI middleware wrapping `x402.http.middleware.fastapi.payment_middleware`.
 
-    Unlike upstream `PaymentMiddlewareASGI`, this exposes `sync_facilitator_on_start`
-    so tests and custom deployments can control facilitator startup probing cleanly.
+    Adds deterministic complexity-based dynamic pricing on ``POST /api/vectorize``
+    and exposes ``sync_facilitator_on_start`` so tests and custom deployments can
+    control facilitator startup probing cleanly.
     """
 
     def __init__(
@@ -30,19 +110,46 @@ class _X402Middleware(BaseHTTPMiddleware):
         *,
         routes: Any,
         server: Any,
+        settings: Settings,
         sync_facilitator_on_start: bool = True,
     ) -> None:
         super().__init__(app)
         from x402.http.middleware.fastapi import payment_middleware
 
+        self._settings = settings
         self._middleware = payment_middleware(
             routes=routes,
             server=server,
             sync_facilitator_on_start=sync_facilitator_on_start,
         )
 
-    async def dispatch(self, request, call_next):
-        return await self._middleware(request, call_next)
+    async def dispatch(self, request: Request, call_next):
+        quote: ComplexityQuote | None = None
+        if (
+            request.method.upper() == "POST"
+            and request.url.path.rstrip("/") == _VECTORIZE_PATH
+        ):
+            image_bytes, has_url, quality = await _extract_vectorize_inputs(
+                request, max_bytes=self._settings.max_upload_bytes
+            )
+            # Offload PIL/OpenCV thumbnail analysis off the main asyncio event loop.
+            quote = await anyio.to_thread.run_sync(
+                lambda: estimate_complexity(
+                    image_bytes,
+                    quality=quality,
+                    has_image_url=has_url,
+                    settings=self._settings,
+                )
+            )
+            request.state.complexity_quote = quote
+
+        response = await self._middleware(request, call_next)
+
+        if quote is not None:
+            response.headers["X-SvgBot-Complexity-Tier"] = quote.tier
+            response.headers["X-SvgBot-Complexity-Score"] = f"{quote.score:.3f}"
+            response.headers["X-SvgBot-Price-USD"] = quote.price_usd
+        return response
 
 
 def _format_usd_price(raw_price: str) -> str:
@@ -87,6 +194,10 @@ def configure_payments(
             "network": settings.x402_network,
             "pay_to": settings.x402_evm_address or None,
             "facilitator_url": settings.x402_facilitator_url,
+            "dynamic_pricing": bool(settings.x402_dynamic_pricing),
+            "base_price_usd": settings.price_per_conversion_usd,
+            "max_price_usd": settings.x402_max_price_usd,
+            "pricing_tiers": pricing_tiers_summary(settings),
             "error": None,
         },
     }
@@ -205,18 +316,35 @@ def _configure_x402(
         server = x402ResourceServer(facilitator)
         server.register(settings.x402_network, ExactEvmServerScheme())
 
-        price = _format_usd_price(settings.price_per_conversion_usd)
+        base_price = _format_usd_price(settings.price_per_conversion_usd)
+
+        def _resolve_dynamic_price(context: Any) -> str:
+            req = getattr(context.adapter, "_request", None)
+            quote = getattr(req.state, "complexity_quote", None) if req is not None else None
+            if isinstance(quote, ComplexityQuote):
+                return quote.x402_price
+            return base_price
+
+        option_price: Any = (
+            _resolve_dynamic_price if settings.x402_dynamic_pricing else base_price
+        )
+
         routes = {
             "POST /api/vectorize": RouteConfig(
                 accepts=[
                     PaymentOption(
                         scheme="exact",
-                        price=price,
+                        price=option_price,
                         network=settings.x402_network,
                         pay_to=pay_to,
                     ),
                 ],
-                description="Vectorize an image to fontless SVG",
+                description=(
+                    "Vectorize an image to fontless SVG "
+                    "(dynamic price scales with image complexity)"
+                    if settings.x402_dynamic_pricing
+                    else "Vectorize an image to fontless SVG"
+                ),
                 mime_type="application/json",
             ),
         }
@@ -254,6 +382,7 @@ def _configure_x402(
             _X402Middleware,
             routes=routes,
             server=server,
+            settings=settings,
             sync_facilitator_on_start=sync_on_start,
         )
     except Exception as exc:
@@ -266,8 +395,10 @@ def _configure_x402(
     status["x402"]["configured"] = True
     logger.info(
         "x402 payment middleware configured for POST /api/vectorize "
-        "(price=%s, network=%s, pay_to=%s, facilitator=%s)",
-        price,
+        "(base_price=%s, dynamic=%s, max_price=%s, network=%s, pay_to=%s, facilitator=%s)",
+        base_price,
+        settings.x402_dynamic_pricing,
+        settings.x402_max_price_usd,
         settings.x402_network,
         pay_to,
         settings.x402_facilitator_url,

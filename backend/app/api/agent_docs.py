@@ -12,6 +12,7 @@ from app.models.schemas import (
     DiscoveryDocument,
     DiscoveryEndpoint,
 )
+from app.payments.pricing import pricing_tiers_summary
 
 router = APIRouter(tags=["agent"])
 
@@ -97,6 +98,11 @@ def build_agent_api(request: Request) -> AgentApiDocument:
         x402_info = {
             "scheme": "exact",
             "amount_usd": price,
+            "dynamic_pricing": settings.x402_dynamic_pricing,
+            "base_price_usd": price,
+            "max_price_usd": settings.x402_max_price_usd,
+            "pricing_tiers": pricing_tiers_summary(settings),
+            "estimate_endpoint": f"{base}/api/estimate",
             "network": settings.x402_network,
             "pay_to": settings.x402_evm_address,
             "facilitator": settings.x402_facilitator_url,
@@ -106,10 +112,14 @@ def build_agent_api(request: Request) -> AgentApiDocument:
                 "required_response": "PAYMENT-REQUIRED",
                 "retry_with": "PAYMENT-SIGNATURE",
                 "confirmation": "PAYMENT-RESPONSE",
+                "complexity_tier": "X-SvgBot-Complexity-Tier",
+                "complexity_score": "X-SvgBot-Complexity-Score",
+                "quoted_price_usd": "X-SvgBot-Price-USD",
             },
             "steps": [
-                f"POST {base}/api/vectorize without payment -> HTTP 402 with PAYMENT-REQUIRED (amount {price} USD).",
-                "Sign a USDC (exact scheme) payment for the advertised network and pay_to address.",
+                f"(Optional) POST {base}/api/estimate with the file to preview complexity tier and exact USD price.",
+                f"POST {base}/api/vectorize without payment -> HTTP 402 with PAYMENT-REQUIRED (dynamic amount starting at {price} USD, up to {settings.x402_max_price_usd} USD).",
+                "Sign a USDC (exact scheme) payment for the advertised amount, network, and pay_to address.",
                 "Retry the same multipart POST with PAYMENT-SIGNATURE header containing the signed payload.",
                 "On success you receive 200 and job_id; poll GET /api/jobs/{job_id}.",
             ],
@@ -137,7 +147,7 @@ def build_agent_api(request: Request) -> AgentApiDocument:
     return AgentApiDocument(
         service=settings.app_name,
         version="0.2.0",
-        description="Image to fontless SVG for autonomous agents (CV + VTracer + optional StarVector).",
+        description="Image to fontless SVG for autonomous agents (pure math/CV + VTracer).",
         base_url=base,
         payment=AgentApiPaymentInfo(
             enabled=payments_on,
@@ -172,13 +182,24 @@ def build_agent_api(request: Request) -> AgentApiDocument:
             ),
             AgentApiEndpoint(
                 method="POST",
+                path="/api/estimate",
+                price_usd="0",
+                payment_required=False,
+                description=(
+                    "Free complexity estimator. Send the same file/quality fields as "
+                    "/api/vectorize to preview tier, score, and exact x402 USD price."
+                ),
+            ),
+            AgentApiEndpoint(
+                method="POST",
                 path="/api/vectorize",
                 price_usd=price if payments_on else "0",
                 payment_required=payments_on,
                 description=(
                     "Start conversion. Multipart fields: file (or image_url), quality (standard|high), "
-                    "engine (auto|starvector|vtracer|vtracer_smooth|vtracer_mono, default auto), "
-                    "fontless (true|false). Returns { job_id }."
+                    "engine (auto|vtracer|vtracer_smooth|vtracer_mono, default auto), "
+                    "fontless (true|false). Dynamic x402 pricing scales from base price by file complexity. "
+                    "Returns { job_id }."
                 ),
             ),
             AgentApiEndpoint(

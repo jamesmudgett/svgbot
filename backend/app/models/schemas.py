@@ -8,7 +8,6 @@ JobPhase = Literal[
     "queued",
     "fetching",
     "preprocessing",
-    "starvector",
     "vtracer",
     "vtracer_smooth",
     "vtracer_mono",
@@ -25,6 +24,25 @@ SmoothingMethod = Literal["none", "supersample", "bezier_refit"]
 
 class JobCreateResponse(BaseModel):
     job_id: str
+
+
+class ComplexityQuoteResponse(BaseModel):
+    tier: Literal["simple", "standard", "complex", "ultra"]
+    score: float
+    multiplier: float
+    base_price_usd: str
+    price_usd: str
+    x402_price: str
+    kind: str
+    width: int
+    height: int
+    palette_size: int
+    edge_density: float
+    file_bytes: int
+    quality: str
+    dynamic_pricing: bool
+    source: Literal["image", "url_fallback", "default", "static"]
+    factors: dict[str, float] = Field(default_factory=dict)
 
 
 class CandidateScore(BaseModel):
