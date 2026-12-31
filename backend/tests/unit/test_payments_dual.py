@@ -321,8 +321,9 @@ def test_cdp_mainnet_auth_provider_and_auto_url(monkeypatch: pytest.MonkeyPatch)
     assert status["x402"]["facilitator_url"] == "https://api.cdp.coinbase.com/platform/v2/x402"
 
 
+@pytest.mark.parametrize("limit", [2, 3])
 def test_payments_free_web_ui_rate_limited_tier(
-    monkeypatch: pytest.MonkeyPatch, logo_png: bytes
+    monkeypatch: pytest.MonkeyPatch, logo_png: bytes, limit: int
 ):
     """Opt-in PAYMENTS_FREE_WEB_UI allows same-origin web UI requests up to the
     hourly per-IP quota, then falls back to HTTP 402; non-UI requests always get 402."""
@@ -338,11 +339,12 @@ def test_payments_free_web_ui_rate_limited_tier(
         x402_sync_facilitator_on_start=True,
         payments_free_web_ui=True,
         web_ui_allowed_origins="https://svg.bot",
-        web_ui_free_rate_limit_per_hour=2,
+        web_ui_free_rate_limit_per_hour=limit,
     )
     app, status = _build_app(monkeypatch, settings=settings, x402_facilitator=fac)
     assert status["free_web_ui"] is True
     client = TestClient(app)
+    assert client.get("/health").json()["web_ui_free_rate_limit_per_hour"] == limit
 
     # Agent without web-ui header/origin still hits 402 immediately
     agent_req = client.post(
@@ -361,32 +363,23 @@ def test_payments_free_web_ui_rate_limited_tier(
     )
     assert bad_origin.status_code == 402
 
-    # Official web UI succeeds up to the 2/hr limit
+    # The UI must receive exactly the number of free requests advertised by /health.
     ui_headers = {"Origin": "https://svg.bot", "X-SvgBot-Client": "web-ui"}
-    r1 = client.post(
-        "/api/vectorize",
-        headers=ui_headers,
-        files={"file": ("logo.png", logo_png, "image/png")},
-        data={"quality": "standard"},
-    )
-    assert r1.status_code == 200
-    assert r1.headers.get("x-svgbot-webui-free-remaining") == "1"
+    for remaining in reversed(range(limit)):
+        response = client.post(
+            "/api/vectorize",
+            headers=ui_headers,
+            files={"file": ("logo.png", logo_png, "image/png")},
+            data={"quality": "standard"},
+        )
+        assert response.status_code == 200
+        assert response.headers["x-svgbot-webui-free-remaining"] == str(remaining)
 
-    r2 = client.post(
+    exhausted = client.post(
         "/api/vectorize",
         headers=ui_headers,
         files={"file": ("logo.png", logo_png, "image/png")},
         data={"quality": "standard"},
     )
-    assert r2.status_code == 200
-    assert r2.headers.get("x-svgbot-webui-free-remaining") == "0"
-
-    # 3rd request in same hour falls back to normal 402 Payment Required
-    r3 = client.post(
-        "/api/vectorize",
-        headers=ui_headers,
-        files={"file": ("logo.png", logo_png, "image/png")},
-        data={"quality": "standard"},
-    )
-    assert r3.status_code == 402
-    assert r3.headers.get("payment-required")
+    assert exhausted.status_code == 402
+    assert exhausted.headers.get("payment-required")

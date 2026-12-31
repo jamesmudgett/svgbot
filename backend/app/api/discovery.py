@@ -28,6 +28,7 @@ async def health(request: Request):
         "api_version": API_VERSION,
         "payments": settings.payments_enabled,
         "free_web_ui": bool(settings.payments_free_web_ui),
+        "web_ui_free_rate_limit_per_hour": max(0, settings.web_ui_free_rate_limit_per_hour),
         "payment_protocols": protocols,
         "mpp": payment_status.get("mpp") if payment_status else {
             "configured": False,
