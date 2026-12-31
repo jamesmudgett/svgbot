@@ -152,3 +152,95 @@ def test_cv_score_penalizes_over_detailed_jagged_svg():
     assert cv_score.rank_score(0.97, 0.97, clean, kind="logo") > cv_score.rank_score(
         0.975, 0.975, jagged, kind="logo"
     )
+
+
+def _gradient_app_icon() -> Image.Image:
+    s = 2
+    w = 256 * s
+    yy, xx = np.mgrid[0:w, 0:w].astype(np.float32) / float(w - 1)
+    t = 0.6 * xx + 0.4 * yy
+    r = np.where(t < 0.5, 58 + (198 - 58) * (t * 2), 198 + (255 - 198) * ((t - 0.5) * 2))
+    g = np.where(t < 0.5, 46 + (48 - 46) * (t * 2), 48 + (118 - 48) * ((t - 0.5) * 2))
+    b = np.where(t < 0.5, 210 + (178 - 210) * (t * 2), 178 + (87 - 178) * ((t - 0.5) * 2))
+    grad = np.stack([r, g, b], axis=-1).clip(0, 255).astype(np.uint8)
+    mask = Image.new("L", (w, w), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        (16 * s, 16 * s, 240 * s, 240 * s), radius=54 * s, fill=255
+    )
+    im = Image.fromarray(np.dstack([grad, np.array(mask)]), mode="RGBA")
+    d = ImageDraw.Draw(im)
+    d.polygon(
+        [
+            (142 * s, 54 * s),
+            (82 * s, 138 * s),
+            (126 * s, 138 * s),
+            (114 * s, 202 * s),
+            (174 * s, 118 * s),
+            (130 * s, 118 * s),
+        ],
+        fill=(255, 255, 255, 255),
+    )
+    return im.resize((256, 256), Image.Resampling.LANCZOS)
+
+
+def _heraldic_crest() -> Image.Image:
+    s = 4
+    w = 256 * s
+    im = Image.new("RGBA", (w, w), (255, 255, 255, 255))
+    d = ImageDraw.Draw(im)
+    d.polygon(
+        [(48 * s, 44 * s), (208 * s, 44 * s), (208 * s, 136 * s), (128 * s, 224 * s), (48 * s, 136 * s)],
+        fill=(18, 42, 82, 255),
+    )
+    d.polygon(
+        [(58 * s, 54 * s), (198 * s, 54 * s), (198 * s, 132 * s), (128 * s, 210 * s), (58 * s, 132 * s)],
+        fill=(230, 178, 34, 255),
+    )
+    d.polygon(
+        [(68 * s, 64 * s), (128 * s, 64 * s), (128 * s, 132 * s), (68 * s, 132 * s)],
+        fill=(196, 38, 48, 255),
+    )
+    d.polygon(
+        [(128 * s, 64 * s), (188 * s, 64 * s), (188 * s, 132 * s), (128 * s, 132 * s)],
+        fill=(28, 128, 92, 255),
+    )
+    d.polygon(
+        [(68 * s, 132 * s), (128 * s, 132 * s), (128 * s, 198 * s)],
+        fill=(44, 108, 196, 255),
+    )
+    d.polygon(
+        [(128 * s, 132 * s), (188 * s, 132 * s), (128 * s, 198 * s)],
+        fill=(112, 58, 166, 255),
+    )
+    d.ellipse((118 * s, 24 * s, 138 * s, 44 * s), fill=(242, 92, 54, 255))
+    return im.resize((256, 256), Image.Resampling.LANCZOS)
+
+
+def test_gradient_app_icon_classifies_as_illustration_and_keeps_smooth_gradient():
+    img = _gradient_app_icon()
+    stats = preprocess.image_stats(img)
+    assert preprocess.classify_image(stats) == "illustration"
+
+    out = orchestrator.vectorize_bytes(
+        _to_png(img), quality="standard", engine="auto", fontless=True
+    )
+    assert out.dino_score >= 0.87
+    assert out.lpips >= 0.89
+    rendered = np.array(rasterize_svg_rgba(out.svg, 256, 256))
+    # Rounded-icon corners must stay transparent.
+    assert int(rendered[2, 2, 3]) == 0
+    assert int(rendered[253, 253, 3]) == 0
+
+
+def test_multicolor_heraldic_crest_preserves_distinct_colors_and_crisp_edges():
+    img = _heraldic_crest()
+    pal = preprocess.discover_palette(img, max_colors=12)
+    assert pal.size >= 6
+
+    out = orchestrator.vectorize_bytes(
+        _to_png(img), quality="standard", engine="auto", fontless=True
+    )
+    assert out.dino_score >= 0.90
+    assert out.lpips >= 0.93
+    assert out.path_count <= 25
+

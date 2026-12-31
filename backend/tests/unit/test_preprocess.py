@@ -39,10 +39,13 @@ def test_clean_for_tracing_preserves_dominant_regions():
     cleaned = np.array(preprocess.clean_for_tracing(img, kind="logo", palette_size=4))
 
     bg_mid = cleaned[5, 5]
-    pill_mid = cleaned[40, 40]
+    pill_mid = cleaned[25, 20]
+    inner_mid = cleaned[40, 40]
 
     assert int(bg_mid[0]) < 120
+    assert int(pill_mid[0]) > 200
     assert not np.allclose(bg_mid, pill_mid, atol=20)
+    assert int(inner_mid[0]) < 100
 
 
 def test_clean_for_tracing_photo_is_passthrough():
@@ -54,7 +57,7 @@ def test_clean_for_tracing_photo_is_passthrough():
 def test_clean_for_tracing_illustration_skips_palette_snap():
     img = _noisy_logo()
     cleaned = np.array(preprocess.clean_for_tracing(img, kind="illustration"))
-    # Bilateral filter only — should reduce unique colors but keep many more
+    # Bilateral filter only: should reduce unique colors but keep many more
     # than the 4-color logo path.
     unique = len(np.unique(cleaned.reshape(-1, 3), axis=0))
     assert unique > 4
@@ -82,7 +85,7 @@ def test_is_monochrome_logo_rejects_full_color_photo():
 
 
 def test_is_monochrome_logo_accepts_cleo_fixture():
-    """The actual cleo benchmark image must classify as monochrome — that's the
+    """The actual cleo benchmark image must classify as monochrome, which is the
     whole reason we added this code path."""
     from pathlib import Path
 

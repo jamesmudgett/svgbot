@@ -57,9 +57,9 @@ def _write_temp_png(img: Image.Image) -> Path:
 
 
 DEFAULT_GRID = [
-    {"colormode": "color", "color_precision": 6, "filter_speckle": 4, "path_precision": 2, "optimize": 1},
-    {"colormode": "color", "color_precision": 5, "filter_speckle": 6, "path_precision": 2, "simplify": 0.6, "optimize": 2},
-    {"colormode": "color", "color_precision": 8, "filter_speckle": 4, "path_precision": 3, "optimize": 1},
+    {"colormode": "color", "color_precision": 6, "filter_speckle": 6, "path_precision": 2, "simplify": 0.5, "optimize": 2},
+    {"colormode": "color", "color_precision": 5, "filter_speckle": 10, "path_precision": 2, "simplify": 0.9, "optimize": 2},
+    {"colormode": "color", "color_precision": 7, "filter_speckle": 4, "path_precision": 2, "simplify": 0.3, "optimize": 2},
 ]
 
 # Logos traced directly (no pre-quantization): sweeps sharp corners vs clean curves.
@@ -196,12 +196,12 @@ LOGO_SMOOTH_GRID = [
         "hierarchical": "cutout",
         "mode": "spline",
         "color_precision": 6,
-        "filter_speckle": 3,
+        "filter_speckle": 2,
         "path_precision": 2,
-        "corner_threshold": 55,
+        "corner_threshold": 48,
         "length_threshold": 5.5,
-        "splice_threshold": 50,
-        "simplify": 0.55,
+        "splice_threshold": 48,
+        "simplify": 0.35,
         "optimize": 2,
     },
 ]

@@ -128,6 +128,16 @@ def smooth_svg(
         )
 
     # --- Approach A: Schneider Bezier refit --------------------------------
+    # Skip slow per-path Python refitting on dense painterly illustrations
+    # (>300 paths) that VTracer already fitted with simplified cubic splines.
+    path_count = len(_PATH_D_RE.findall(svg))
+    if path_count > 300:
+        logger.info(
+            "smooth_paths: skipping bezier_refit for dense SVG (%d paths)",
+            path_count,
+        )
+        return svg, "none", 0.0
+
     try:
         a_svg = _smooth_via_bezier_refit(
             svg,
