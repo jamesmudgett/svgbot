@@ -11,6 +11,7 @@ from pydantic_settings import (
 # Always load backend/.env regardless of process cwd (e.g. repo root via run.sh)
 _BACKEND_ROOT = Path(__file__).resolve().parent.parent
 _ENV_FILE = _BACKEND_ROOT / ".env"
+DEFAULT_MAX_PRICE_USD = "0.03"
 
 
 def env_file_path() -> Path:
@@ -86,7 +87,7 @@ class Settings(BaseSettings):
     path_smoothing_rdp_tolerance_logo: float = 1.5
     path_smoothing_rdp_tolerance_illustration: float = 0.6
 
-    # Payments ($0.01 base up to $0.02 high-quality/complex when enabled)
+    # Payments ($0.01 base, $0.02 Complex, $0.03 Ultra by default)
     payments_enabled: bool = False
     price_per_conversion_usd: str = "0.01"
 
@@ -109,7 +110,7 @@ class Settings(BaseSettings):
     x402_sync_facilitator_on_start: bool = True
     # Dynamic complexity pricing scales base price up for both x402 and MPP
     x402_dynamic_pricing: bool = True
-    x402_max_price_usd: str = "0.02"
+    x402_max_price_usd: str = DEFAULT_MAX_PRICE_USD
 
     # Optional rate-limited free tier for browser users on the official web UI
     # (strictly off by default so PAYMENTS_ENABLED=true fails closed everywhere)

@@ -146,7 +146,8 @@ def build_agent_api(request: Request) -> AgentApiDocument:
     ]
     if payments_on:
         workflow.append(
-            f"Pay {price} USD via MPP (Tempo) or x402, then POST {base}/api/vectorize (multipart)."
+            f"POST {base}/api/estimate to preview the price. POST {base}/api/vectorize "
+            "(multipart) and retry with MPP or x402 for the exact amount in the 402 challenge."
         )
     else:
         workflow.append(
@@ -202,7 +203,7 @@ def build_agent_api(request: Request) -> AgentApiDocument:
                 payment_required=False,
                 description=(
                     "Free complexity estimator. Send the same file/quality fields as "
-                    "/api/vectorize to preview tier, score, and exact x402 USD price."
+                    "/api/vectorize to preview tier, score, and exact x402 or MPP USD price."
                 ),
             ),
             AgentApiEndpoint(
@@ -213,7 +214,7 @@ def build_agent_api(request: Request) -> AgentApiDocument:
                 description=(
                     "Start conversion. Multipart fields: file (or image_url), quality (standard|high), "
                     "engine (auto|vtracer|vtracer_smooth|vtracer_mono, default auto), "
-                    "fontless (true|false). Dynamic x402 pricing scales from base price by file complexity. "
+                    "fontless (true|false). Dynamic x402 and MPP pricing scales from base price by file complexity. "
                     "Returns { job_id }."
                 ),
             ),

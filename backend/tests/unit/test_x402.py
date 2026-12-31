@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.api.discovery import router as discovery_router
 from app.api.jobs import router as jobs_router
-from app.config import Settings
+from app.config import DEFAULT_MAX_PRICE_USD, Settings
 from app.payments.setup import configure_payments
 
 TEST_EVM_ADDRESS = "0x1111111111111111111111111111111111111111"
@@ -87,7 +87,7 @@ def _build_paid_app(
     evm_address: str = TEST_EVM_ADDRESS,
     network: str = TEST_NETWORK,
     price: str = "0.01",
-    max_price: str = "0.02",
+    max_price: str = DEFAULT_MAX_PRICE_USD,
     dynamic_pricing: bool = True,
     x402_enabled: bool = True,
     payments_enabled: bool = True,
@@ -413,24 +413,39 @@ def test_x402_dynamic_pricing_scales_with_file_complexity(
     )
     assert int(std_req["accepts"][0]["amount"]) == 15_000
 
-    # Complex high-res textured photo + high quality -> capped at $0.02 (20000 atomic USDC)
-    complex_png = _make_complex_photo_png(1200, 1200)
+    # A smooth two-axis gradient scores 0.70 at standard quality.
+    from io import BytesIO
+
+    import numpy as np
+    from PIL import Image
+
+    y, x = np.mgrid[:256, :256]
+    gradient = BytesIO()
+    Image.fromarray(np.stack([x, y, (x + y) // 2], axis=-1).astype(np.uint8)).save(gradient, "PNG")
     complex_resp = client.post(
         "/api/vectorize",
-        files={"file": ("photo.png", complex_png, "image/png")},
-        data={"quality": "high", "engine": "vtracer"},
+        files={"file": ("gradient.png", gradient.getvalue(), "image/png")},
+        data={"quality": "standard"},
     )
     assert complex_resp.status_code == 402
-    assert complex_resp.headers.get("x-svgbot-complexity-tier") in ("complex", "ultra")
+    assert complex_resp.headers.get("x-svgbot-complexity-tier") == "complex"
     assert complex_resp.headers.get("x-svgbot-price-usd") == "0.02"
     complex_req = json.loads(
         base64.b64decode(complex_resp.headers["payment-required"]).decode("utf-8")
     )
-    complex_amount = int(complex_req["accepts"][0]["amount"])
-    assert complex_amount == 20_000
-    assert complex_amount > simple_amount
-    quoted_usd = float(complex_resp.headers["x-svgbot-price-usd"])
-    assert int(round(quoted_usd * 1_000_000)) == complex_amount
+    assert int(complex_req["accepts"][0]["amount"]) == 20_000
+
+    # The same image crosses 0.75 with the high-quality refinement budget.
+    ultra_resp = client.post(
+        "/api/vectorize",
+        files={"file": ("gradient.png", gradient.getvalue(), "image/png")},
+        data={"quality": "high"},
+    )
+    assert ultra_resp.status_code == 402
+    assert ultra_resp.headers["x-svgbot-complexity-tier"] == "ultra"
+    assert ultra_resp.headers["x-svgbot-price-usd"] == "0.03"
+    ultra_req = json.loads(base64.b64decode(ultra_resp.headers["payment-required"]))
+    assert int(ultra_req["accepts"][0]["amount"]) == 30_000
 
 
 def test_x402_dynamic_pricing_blocks_underpayment_bait_and_switch(
@@ -511,8 +526,8 @@ def test_x402_estimate_endpoint_is_free_and_matches_402_quote(
     assert est.status_code == 200
     est_body = est.json()
     assert est_body["dynamic_pricing"] is True
-    assert est_body["tier"] in ("complex", "ultra")
-    assert float(est_body["price_usd"]) > 0.01
+    assert est_body["tier"] == "ultra"
+    assert est_body["price_usd"] == "0.03"
 
     unpaid = client.post(
         "/api/vectorize",

@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 from PIL import Image
 
-from app.config import QualityTier, Settings, get_settings
+from app.config import DEFAULT_MAX_PRICE_USD, QualityTier, Settings, get_settings
 from app.services import preprocess
 
 logger = logging.getLogger(__name__)
@@ -116,7 +116,7 @@ def estimate_complexity(
     """
     cfg = settings or get_settings()
     base = parse_usd(cfg.price_per_conversion_usd, default="0.01")
-    cap = parse_usd(cfg.x402_max_price_usd, default="0.02")
+    cap = parse_usd(cfg.x402_max_price_usd, default=DEFAULT_MAX_PRICE_USD)
     base_str = format_usd(base)
     norm_quality = "high" if str(quality).strip().lower() == "high" else "standard"
 
@@ -265,7 +265,7 @@ def pricing_tiers_summary(settings: Settings | None = None) -> list[dict[str, An
     """Return the advertised complexity pricing schedule for discovery/docs."""
     cfg = settings or get_settings()
     base = parse_usd(cfg.price_per_conversion_usd, default="0.01")
-    cap = parse_usd(cfg.x402_max_price_usd, default="0.02")
+    cap = parse_usd(cfg.x402_max_price_usd, default=DEFAULT_MAX_PRICE_USD)
     rows: list[dict[str, Any]] = []
     low = 0.0
     for cutoff, tier, mult in TIER_THRESHOLDS:
