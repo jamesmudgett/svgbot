@@ -1,6 +1,6 @@
 # SvgBot: Agent API (MPP / x402)
 
-Instructions for autonomous agents paying **$0.01 - $0.02 USD per image conversion** and retrieving fontless SVG output.
+Instructions for autonomous agents paying **$0.01 - $0.03 USD per image conversion** by default and retrieving fontless SVG output.
 
 ## Discovery
 
@@ -14,12 +14,13 @@ Replace `https://your-host` with your deployed API base URL (e.g. `http://127.0.
 
 ## Pricing
 
-- **Base price: $0.01 USD** (`PRICE_PER_CONVERSION_USD=0.01`), scaling up dynamically with file complexity when `X402_DYNAMIC_PRICING=true` (capped at `X402_MAX_PRICE_USD=0.02`, with 3-decimal USDC sub-cent precision):
+- **Base price: $0.01 USD** (`PRICE_PER_CONVERSION_USD=0.01`), scaling up dynamically with file complexity when `X402_DYNAMIC_PRICING=true` (capped at `X402_MAX_PRICE_USD=0.03` for both x402 and MPP):
   - `simple` (score `< 0.25`, e.g. clean flat logos): **1.0x** (`$0.01`)
-  - `standard` (score `0.25-0.49`, e.g. detailed multi-color logos / high quality): **1.5x** (`$0.015`)
-  - `complex` (score `0.50-0.74`, e.g. gradient illustrations / high-res art): **2.0x** (`$0.02`)
-  - `ultra` (score `>= 0.75`, e.g. dense high-res photos / ultra-detailed art): **3.0x** (capped at `$0.02`)
+  - `standard` (score `0.25 to < 0.50`, e.g. detailed multi-color logos): **1.5x** (`$0.015`)
+  - `complex` (score `0.50 to < 0.75`, e.g. gradient illustrations / high-res art): **2.0x** (`$0.02`)
+  - `ultra` (score `>= 0.75`, e.g. dense high-res photos / ultra-detailed art): **3.0x** (`$0.03`)
 - Complexity is scored deterministically from image kind (`logo` / `illustration` / `photo`), resolution, color/gradient richness, edge density, encoded file size, and requested `quality` tier.
+- `quality=high` adds 0.14 to the score. Ultra is a billing tier, not a `quality` option. URL-only requests use a fallback score of 0.15 before the quality adjustment.
 - Call **`POST /api/estimate`** (free) with the same `file` and `quality` fields to preview the exact tier, score breakdown, and USD price before signing.
 - Every `POST /api/vectorize` response (both `402` challenges and `200` paid responses) also includes `X-SvgBot-Complexity-Tier`, `X-SvgBot-Complexity-Score`, and `X-SvgBot-Price-USD` headers.
 - Poll and download endpoints are **free** after the job is created.
@@ -43,7 +44,7 @@ X402_FACILITATOR_API_KEY=
 X402_CDP_API_KEY_ID=
 X402_CDP_API_KEY_SECRET=
 X402_DYNAMIC_PRICING=true
-X402_MAX_PRICE_USD=0.02
+X402_MAX_PRICE_USD=0.03
 
 # MPP (Tempo charge intent; can run alongside x402 on the same endpoint)
 MPP_SECRET_KEY=your_64_char_hex_secret
@@ -119,7 +120,7 @@ Confirm readiness via `GET /health`: verify `"payments": true`, `"payment_protoc
 
 ## x402 (HTTP 402 Payment Required)
 
-When `PAYMENTS_ENABLED=true` and `X402_ENABLED=true`, **x402 middleware** protects `POST /api/vectorize` starting at **$0.01** up to **$0.02** (exact USDC scheme on the configured EVM network).
+When `PAYMENTS_ENABLED=true` and `X402_ENABLED=true`, **x402 middleware** protects `POST /api/vectorize` starting at **$0.01** up to **$0.03** by default (exact USDC scheme on the configured EVM network).
 
 ### Agent steps
 

@@ -27,7 +27,7 @@ const defaults = [
   { tier: "simple", price_usd: "0.01" },
   { tier: "standard", price_usd: "0.015" },
   { tier: "complex", price_usd: "0.02" },
-  { tier: "ultra", price_usd: "0.02" },
+  { tier: "ultra", price_usd: "0.03" },
 ] as const;
 
 function Example() {
