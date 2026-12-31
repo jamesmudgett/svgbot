@@ -13,7 +13,6 @@ interface Step {
 const ALL_STEPS: Step[] = [
   { id: "fetching", label: "Downloading image", conditional: true },
   { id: "preprocessing", label: "Analyzing image" },
-  { id: "starvector", label: "Generating with StarVector", engineStep: true },
   { id: "vtracer", label: "Tracing with VTracer", engineStep: true },
   { id: "vtracer_smooth", label: "Smoothing curves", engineStep: true },
   { id: "vtracer_mono", label: "Tracing 2-color logo", engineStep: true },
@@ -30,7 +29,6 @@ const PHASE_RANK = ALL_STEPS.reduce<Record<string, number>>((acc, step, idx) => 
 function pickSteps(engine: EngineChoice, source: "file" | "url"): Step[] {
   return ALL_STEPS.filter((s) => {
     if (s.id === "fetching") return source === "url";
-    if (s.id === "starvector") return engine === "auto" || engine === "starvector";
     if (s.id === "vtracer") return engine === "auto" || engine === "vtracer";
     if (s.id === "vtracer_smooth") return engine === "auto" || engine === "vtracer_smooth";
     if (s.id === "vtracer_mono") return engine === "auto" || engine === "vtracer_mono";
@@ -165,7 +163,7 @@ export default function ProgressStepper({
 }
 
 function formatMs(ms: number | undefined): string {
-  if (!ms) return "—";
+  if (!ms) return "-";
   if (ms < 1000) return `${ms} ms`;
   return `${(ms / 1000).toFixed(1)}s`;
 }

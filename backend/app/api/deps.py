@@ -10,12 +10,29 @@ def parse_form_bool(value: str | bool) -> bool:
 
 
 async def verify_payment(request: Request, _quality: QualityTier = "standard") -> None:
-    """MPP charge hook — x402 is handled by ASGI middleware before the route."""
+    """Verify payment for POST /api/vectorize.
+
+    When x402 middleware verified the request, `request.state.payment_payload`
+    is populated so we do not double-charge via MPP. When payments are enabled
+    but neither MPP nor x402 is active, fail closed with 503.
+    """
     settings = get_settings()
     if not settings.payments_enabled:
         return
 
+    # Already verified by x402 ASGI middleware before reaching this route.
+    if getattr(request.state, "payment_payload", None) is not None:
+        return
+
     mpp = getattr(request.app.state, "mpp", None)
+    x402_configured = bool(getattr(request.app.state, "x402_configured", False))
+
+    if mpp is None and not x402_configured:
+        raise HTTPException(
+            503,
+            "Payments are enabled on this server, but no payment processor (x402 or MPP) is active.",
+        )
+
     if mpp is None:
         return
 

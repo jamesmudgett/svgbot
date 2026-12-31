@@ -3,33 +3,32 @@
 #
 # Usage:
 #   bash run.sh           Dev: backend (--reload) + frontend
-#   bash run.sh --gpu     Production backend only (CUDA + StarVector, no --reload)
+#   bash run.sh --api     Production backend only (no --reload, no frontend)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKEND_PORT="${BACKEND_PORT:-8000}"
 FRONTEND_PORT="${FRONTEND_PORT:-5173}"
 VENV_PY=""
-GPU_MODE=0
+API_ONLY=0
 
 usage() {
   cat <<EOF
 Usage: bash run.sh [OPTIONS]
 
 Options:
-  --gpu     Production backend only: install CUDA PyTorch + StarVector, run
-            uvicorn without --reload (for tunnel / home-GPU deploy). No frontend.
+  --api       Production backend only: run uvicorn without --reload. No frontend.
   -h, --help  Show this help.
 
 Environment:
   BACKEND_PORT   Backend listen port (default: 8000)
-  FRONTEND_PORT  Frontend dev port (default: 5173; ignored with --gpu)
+  FRONTEND_PORT  Frontend dev port (default: 5173; ignored with --api)
 EOF
 }
 
 for arg in "$@"; do
   case "${arg}" in
-    --gpu) GPU_MODE=1 ;;
+    --api) API_ONLY=1 ;;
     -h | --help)
       usage
       exit 0
@@ -103,37 +102,6 @@ ensure_backend_venv() {
     echo "Installing backend dependencies from requirements.txt..."
     "${venv_py}" -m pip install -q -r "${ROOT}/backend/requirements.txt"
   fi
-
-  if [ "${GPU_MODE}" -eq 1 ]; then
-    install_gpu_torch "${venv_py}"
-  fi
-
-  install_starvector "${venv_py}"
-}
-
-install_gpu_torch() {
-  local venv_py=$1
-  if [ ! -f "${ROOT}/backend/requirements-gpu.txt" ]; then
-    echo "requirements-gpu.txt not found; skipping CUDA PyTorch install." >&2
-    return
-  fi
-  echo "Installing CUDA PyTorch (requirements-gpu.txt)..."
-  "${venv_py}" -m pip install -q -r "${ROOT}/backend/requirements-gpu.txt"
-}
-
-install_starvector() {
-  local venv_py=$1
-  if "${venv_py}" -c "import starvector" >/dev/null 2>&1; then
-    return
-  fi
-  if [ ! -f "${ROOT}/backend/requirements-starvector.txt" ]; then
-    return
-  fi
-
-  echo "Installing StarVector deps (requirements-starvector-deps.txt)..."
-  "${venv_py}" -m pip install -q -r "${ROOT}/backend/requirements-starvector-deps.txt"
-  echo "Installing StarVector package from git (--no-deps; upstream pins uninstallable torch)..."
-  "${venv_py}" -m pip install -q --no-deps -r "${ROOT}/backend/requirements-starvector-package.txt"
 }
 
 kill_port() {
@@ -212,36 +180,26 @@ except Exception:
   return 1
 }
 
-if [ "${GPU_MODE}" -eq 0 ] && [ ! -d "${ROOT}/frontend/node_modules" ]; then
+if [ "${API_ONLY}" -eq 0 ] && [ ! -d "${ROOT}/frontend/node_modules" ]; then
   echo "Installing frontend dependencies..."
   (cd "${ROOT}/frontend" && npm install)
 fi
 
 ensure_backend_venv
 export PYTHONPATH="${ROOT}/backend"
-unset STARVECTOR_ENABLED 2>/dev/null || true
 
 stop_stale_backend
 
-if [ "${GPU_MODE}" -eq 1 ]; then
-  echo "Starting production backend (GPU) on http://0.0.0.0:${BACKEND_PORT}"
+if [ "${API_ONLY}" -eq 1 ]; then
+  echo "Starting production backend on http://0.0.0.0:${BACKEND_PORT}"
   echo "  Health:   http://127.0.0.1:${BACKEND_PORT}/health"
   echo "  API docs: http://127.0.0.1:${BACKEND_PORT}/docs"
-  echo ""
-  echo "Set STARVECTOR_ENABLED=true in backend/.env. Press Ctrl+C to stop."
   cd "${ROOT}/backend"
   exec "$(venv_python)" -m uvicorn app.main:app \
     --host 0.0.0.0 --port "${BACKEND_PORT}"
 fi
 
 echo "Starting backend on http://127.0.0.1:${BACKEND_PORT}"
-# Important: limit `--reload` scope to ./app so watchfiles ignores .venv and the
-# StarVector/HF model cache. A model download or .pyc regeneration otherwise
-# triggers a worker reload mid-import and causes WinError 6714 on Windows
-# (and slow churn on Linux/macOS).
-# Do not pass --reload-exclude '.venv/*' here: Git Bash expands that glob into
-# separate paths before invoking Windows python.exe, and uvicorn rejects them.
-# --reload-dir app already excludes .venv from the watch set.
 (
   cd "${ROOT}/backend"
   set -f

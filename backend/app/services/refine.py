@@ -20,9 +20,9 @@ import numpy as np
 from PIL import Image
 
 from app.config import get_settings
-from app.services import preprocess, vtracer_engine
+from app.services import cv_score, preprocess, vtracer_engine
 from app.services.dino_score import score_svg
-from app.services.svg_raster import rasterize_svg
+from app.services.svg_raster import rasterize_svg, rasterize_svg_rgba
 
 logger = logging.getLogger(__name__)
 
@@ -350,6 +350,7 @@ def iterative_refine(
     width: int,
     height: int,
     *,
+    kind: str = "illustration",
     max_passes: int | None = None,
     min_delta: float | None = None,
     min_mask_ratio: float | None = None,
@@ -357,15 +358,8 @@ def iterative_refine(
 ) -> RefineResult:
     """Repeatedly diff-and-patch the SVG until the score plateaus.
 
-    Each iteration:
-    1. Rasterize the current best SVG.
-    2. Compute pixel residual against the original.
-    3. Mask significant differences; bail if too small.
-    4. Vectorize the residual with the next parameter variant.
-    5. Merge into a candidate SVG and re-score.
-    6. Accept if score improved by at least `min_delta`; otherwise count a
-       rejection and try the next variant. After every variant has been tried
-       without an acceptance, stop.
+    For clean logos that already have very high fidelity, skips refinement so
+    jagged micro-patch overlays are not layered onto crisp Bezier curves.
     """
     settings = get_settings()
     max_passes = max_passes if max_passes is not None else settings.refine_max_passes
@@ -381,9 +375,19 @@ def iterative_refine(
         score, _ = score_svg(original, base_svg, width, height)
         return RefineResult(svg=base_svg, score=score, passes=0, coverage=0.0)
 
-    original_rgb = np.array(original.convert("RGB"))
+    has_alpha = (
+        original.mode in ("RGBA", "LA", "PA")
+        and bool((np.array(original.convert("RGBA"))[..., 3] < 240).sum() > 4)
+    )
+    if has_alpha:
+        o_rgba = np.array(original.convert("RGBA"))
+        original_rgb = cv_score._composite_rgba_on(o_rgba, (255, 255, 255))
+    else:
+        original_rgb = np.array(original.convert("RGB"))
+
     best_svg = base_svg
-    best_score, _ = score_svg(original, best_svg, width, height)
+    best_score, best_edge = score_svg(original, best_svg, width, height)
+    best_rank = cv_score.rank_score(best_score, best_edge, best_svg, kind=kind)
     initial_score = best_score
     total_coverage = 0.0
     accepted = 0
@@ -392,18 +396,34 @@ def iterative_refine(
     overlay_attempts = 0
     total_variants = len(_PASS_VARIANTS)
 
+    # Clean flat logos already above 0.985 fidelity do not benefit from
+    # slapping residual VTracer patches over smooth Bezier contours.
+    if kind == "logo" and best_score >= 0.985 and best_edge >= 0.95:
+        logger.info(
+            "refine: base logo already high fidelity (score=%.4f edge=%.4f), skipping overlays",
+            best_score,
+            best_edge,
+        )
+        return RefineResult(svg=best_svg, score=best_score, passes=0, coverage=0.0)
+
     for pass_idx in range(max_passes):
         variant_idx = pass_idx % total_variants
         variant = _PASS_VARIANTS[variant_idx]
         threshold_eff = max(4, int(round(base_threshold * variant.threshold_factor)))
 
         try:
-            rendered = rasterize_svg(best_svg, width, height)
+            if has_alpha:
+                rendered_rgba = rasterize_svg_rgba(best_svg, width, height)
+                rendered_arr = cv_score._composite_rgba_on(
+                    np.array(rendered_rgba.convert("RGBA")), (255, 255, 255)
+                )
+            else:
+                rendered = rasterize_svg(best_svg, width, height)
+                rendered_arr = np.array(rendered.convert("RGB"))
         except Exception as exc:
             logger.warning("refine pass %d: rasterize failed: %s", pass_idx + 1, exc)
             break
 
-        rendered_arr = np.array(rendered.convert("RGB"))
         mask = residual_mask(
             original_rgb,
             rendered_arr,
@@ -412,6 +432,9 @@ def iterative_refine(
             min_component_area=variant.min_component_area,
             min_thickness=variant.min_thickness,
         )
+        if has_alpha:
+            # Never trace fully transparent background pixels as residual patches.
+            mask = mask & (np.array(original.convert("RGBA"))[..., 3] >= 128)
         coverage = float(mask.sum()) / float(mask.size)
 
         if coverage < min_mask_ratio:
@@ -458,7 +481,7 @@ def iterative_refine(
         overlay_attempts += 1
         merged = merge_overlay(best_svg, overlay_svg)
         try:
-            new_score, _ = score_svg(original, merged, width, height)
+            new_score, new_edge = score_svg(original, merged, width, height)
         except Exception as exc:
             logger.warning("refine pass %d: scoring failed: %s", pass_idx + 1, exc)
             rejections_since_accept += 1
@@ -467,9 +490,13 @@ def iterative_refine(
             continue
 
         delta = new_score - best_score
-        if delta >= min_delta:
+        new_rank = cv_score.rank_score(new_score, new_edge, merged, kind=kind)
+        parsimony_ok = (kind != "logo") or (new_rank > best_rank + min_delta)
+        if delta >= min_delta and parsimony_ok:
             best_svg = merged
             best_score = new_score
+            best_edge = new_edge
+            best_rank = new_rank
             total_coverage = max(total_coverage, coverage)
             accepted += 1
             rejections_since_accept = 0

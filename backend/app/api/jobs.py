@@ -1,5 +1,6 @@
 import logging
 
+import anyio
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -12,14 +13,54 @@ from fastapi import (
 from fastapi.responses import Response
 
 from app.api.deps import parse_form_bool, verify_payment
+from app.config import EngineChoice, QualityTier, get_settings
+from app.models.schemas import (
+    ComplexityQuoteResponse,
+    JobCreateResponse,
+    JobStatusResponse,
+)
+from app.payments.pricing import estimate_complexity
+from app.services import jobs as job_service
 from app.services.preprocess import ImageTooLargeError, validate_image_limits
+from app.services.worker_pool import QueueFullError
 
 logger = logging.getLogger(__name__)
-from app.config import EngineChoice, QualityTier, get_settings
-from app.models.schemas import JobCreateResponse, JobStatusResponse
-from app.services import jobs as job_service
 
 router = APIRouter(prefix="/api", tags=["vectorize"])
+
+
+@router.post("/estimate", response_model=ComplexityQuoteResponse)
+async def estimate_vectorize_price(
+    file: UploadFile | None = File(None),
+    image_url: str | None = Form(None),
+    quality: QualityTier = Form("standard"),
+):
+    """Free endpoint returning the deterministic complexity score and x402 price
+    quote before a client signs a payment for ``POST /api/vectorize``."""
+    settings = get_settings()
+    data: bytes | None = None
+    if file is not None and file.filename:
+        data = await file.read()
+        if len(data) > settings.max_upload_bytes:
+            raise HTTPException(413, "File too large")
+        if not data:
+            raise HTTPException(400, "Empty file")
+
+    url = (image_url or "").strip() or None
+    if data is None and not url:
+        raise HTTPException(
+            400, "Provide either an uploaded `file` or an `image_url`."
+        )
+
+    quote = await anyio.to_thread.run_sync(
+        lambda: estimate_complexity(
+            data,
+            quality=quality,
+            has_image_url=bool(url),
+            settings=settings,
+        )
+    )
+    return ComplexityQuoteResponse(**quote.to_dict())
 
 
 @router.post("/vectorize", response_model=JobCreateResponse)
@@ -50,7 +91,7 @@ async def create_vectorize_job(
             if not data:
                 raise HTTPException(400, "Empty file")
             try:
-                validate_image_limits(data, settings)
+                await anyio.to_thread.run_sync(validate_image_limits, data, settings)
             except ImageTooLargeError as exc:
                 raise HTTPException(413, str(exc)) from exc
 
@@ -60,14 +101,22 @@ async def create_vectorize_job(
                 400, "Provide either an uploaded `file` or an `image_url`."
             )
 
-        job_id = job_service.create_job(
-            background_tasks,
-            image_data=data,
-            image_url=url,
-            quality=quality,
-            engine=engine,
-            fontless=parse_form_bool(fontless),
-        )
+        try:
+            job_id = job_service.create_job(
+                background_tasks,
+                image_data=data,
+                image_url=url,
+                quality=quality,
+                engine=engine,
+                fontless=parse_form_bool(fontless),
+            )
+        except QueueFullError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=str(exc),
+                headers={"Retry-After": "5"},
+            ) from exc
+
         return JobCreateResponse(job_id=job_id)
     except HTTPException:
         raise

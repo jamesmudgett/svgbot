@@ -1,23 +1,13 @@
 """Diagnostic CLI: convert one image through every engine and dump comparison files.
 
-Use this to investigate visual regressions (e.g. "the cleo logo used to look
-perfect"). It writes the SVG and a rasterized PNG for each engine you ask for,
-plus per-candidate scores when running StarVector, so you can open the PNGs
-side-by-side and see exactly where letterforms drift.
-
 Usage::
 
     cd backend
     python -m scripts.debug_image \
         --image tests/fixtures/cleo.png \
         --output-dir ../debug_out \
-        --engines starvector vtracer vtracer_smooth \
-        --starvector-k 5 \
+        --engines vtracer vtracer_smooth vtracer_mono \
         --refine
-
-GPU-only StarVector is opt-in (``--engines starvector``). Without ``--refine``,
-the loop just shows base engine output, which is what you want when isolating
-whether refinement is causing a regression.
 """
 
 from __future__ import annotations
@@ -30,7 +20,7 @@ from pathlib import Path
 
 from PIL import Image
 
-VALID_ENGINES = ("starvector", "vtracer", "vtracer_smooth", "vtracer_mono")
+VALID_ENGINES = ("vtracer", "vtracer_smooth", "vtracer_mono")
 DEFAULT_ENGINES = ("vtracer", "vtracer_smooth", "vtracer_mono")
 
 
@@ -56,8 +46,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         prog="debug_image",
         description=(
             "Convert one image through each requested engine and dump SVG + "
-            "rasterized PNG for visual comparison. Use to investigate "
-            "regressions like 'the cleo logo used to look perfect'."
+            "rasterized PNG for visual comparison."
         ),
     )
     parser.add_argument(
@@ -74,16 +63,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         nargs="+",
         choices=VALID_ENGINES,
         default=list(DEFAULT_ENGINES),
-        help=(
-            "Engines to run. StarVector needs a CUDA GPU and is opt-in. "
-            "Default: vtracer vtracer_smooth."
-        ),
-    )
-    parser.add_argument(
-        "--starvector-k",
-        type=int,
-        default=3,
-        help="StarVector best-of-k attempts (default 3, matches 'Faster' quality).",
+        help="Engines to run. Default: vtracer vtracer_smooth vtracer_mono.",
     )
     parser.add_argument(
         "--refine",
@@ -119,69 +99,28 @@ def _engine_summary_skipped(
     )
 
 
-def _run_starvector_candidates(
-    img: Image.Image, width: int, height: int, k: int
-) -> tuple[str, float, float, int, list[tuple[float, float]]]:
-    """Run StarVector k times, returning chosen SVG + scores + per-candidate (dino, lpips).
-
-    Uses the module-level ``score_svg`` reference on ``starvector_engine`` so test
-    monkeypatches in the unit suite can substitute fake scorers without GPU.
-    """
-    from app.services import starvector_engine
-
-    model = starvector_engine._load_model()
-    max_length = starvector_engine.get_settings().starvector_max_length
-    score_svg = starvector_engine.score_svg
-
-    scores: list[tuple[float, float]] = []
-    candidates: list[starvector_engine._Candidate] = []
-    for i in range(max(1, k)):
-        try:
-            svg = starvector_engine._generate_one(model, img, max_length=max_length)
-        except Exception as exc:
-            print(f"  candidate {i + 1}: generation failed: {exc}", file=sys.stderr)
-            continue
-        dino, lpips = score_svg(img, svg, width, height)
-        scores.append((dino, lpips))
-        candidates.append(starvector_engine._Candidate(svg=svg, dino=dino, lpips=lpips))
-        print(f"  candidate {i + 1}: dino={dino:.4f} lpips={lpips:.4f}")
-
-    if not candidates:
-        raise starvector_engine.StarVectorUnavailable("All StarVector candidates failed")
-
-    winner = starvector_engine._pick_best_candidate(candidates)
-    return winner.svg, winner.dino, winner.lpips, len(candidates), scores
-
-
 def _run_vtracer_engine(
     img: Image.Image, width: int, height: int, mode: str
 ) -> tuple[str, float, float]:
     """Trace ``img`` with one vtracer variant. ``mode`` is 'plain', 'smooth', or 'mono'."""
-    from app.services import preprocess, vtracer_engine
-    from app.services.dino_score import score_svg
+    from app.services import orchestrator, preprocess
     from app.services.preprocess import classify_image, image_stats
     import numpy as np
 
     arr = np.array(img.convert("RGBA"))
     stats = image_stats(arr)
-    kind = classify_image(stats)
+    kind = "logo" if preprocess.is_monochrome_logo(arr) else classify_image(stats)
 
     if mode == "smooth":
-        cleaned = preprocess.clean_for_tracing(img, kind=kind, palette_size=6)
-        svg, _ = vtracer_engine.auto_tune(
-            cleaned, width, height, grid=vtracer_engine.LOGO_SMOOTH_GRID
-        )
+        cand = orchestrator._run_vtracer_smooth(img, width, height, kind)
     elif mode == "mono":
-        cleaned = preprocess.clean_for_tracing(img, kind="logo", palette_size=2)
-        svg, _ = vtracer_engine.auto_tune(
-            cleaned, width, height, grid=vtracer_engine.LOGO_MONO_GRID
-        )
+        cand = orchestrator._run_vtracer_mono(img, width, height, "logo")
     else:
-        grid = vtracer_engine.LOGO_GRID if kind == "logo" else vtracer_engine.DEFAULT_GRID
-        svg, _ = vtracer_engine.auto_tune(img, width, height, grid=grid)
+        cand = orchestrator._run_vtracer(img, width, height, kind)
 
-    dino, lpips = score_svg(img, svg, width, height)
-    return svg, dino, lpips
+    if cand is None:
+        raise RuntimeError(f"vtracer ({mode}) produced no output")
+    return cand.svg, cand.dino, cand.lpips
 
 
 def _maybe_refine(
@@ -216,16 +155,9 @@ def run(
     image_path: Path,
     output_dir: Path,
     engines: tuple[str, ...],
-    starvector_k: int,
     refine: bool,
 ) -> list[EngineSummary]:
-    """Run each engine and write per-engine SVG + rasterized PNG to ``output_dir``.
-
-    Returns a list of ``EngineSummary`` rows in the same order as ``engines``.
-    Failed/unavailable engines produce a row with ``skipped=True`` rather than
-    aborting the whole run, so you still see results for the engines that did
-    work.
-    """
+    """Run each engine and write per-engine SVG + rasterized PNG to ``output_dir``."""
     output_dir.mkdir(parents=True, exist_ok=True)
     img = Image.open(image_path).convert("RGBA")
     width, height = img.size
@@ -238,13 +170,8 @@ def run(
 
         print(f"\n=== {engine} ===")
         start = time.perf_counter()
-        candidate_scores: list[tuple[float, float]] = []
         try:
-            if engine == "starvector":
-                base_svg, _, _, _, candidate_scores = _run_starvector_candidates(
-                    img, width, height, starvector_k
-                )
-            elif engine == "vtracer":
+            if engine == "vtracer":
                 base_svg, _, _ = _run_vtracer_engine(img, width, height, mode="plain")
             elif engine == "vtracer_smooth":
                 base_svg, _, _ = _run_vtracer_engine(img, width, height, mode="smooth")
@@ -280,7 +207,6 @@ def run(
                 ms=elapsed_ms,
                 svg_path=svg_path,
                 render_path=render_path,
-                candidate_scores=candidate_scores,
             )
         )
         print(
@@ -332,7 +258,6 @@ def main(argv: list[str] | None = None) -> int:
         image_path=args.image,
         output_dir=args.output_dir,
         engines=args.engines,
-        starvector_k=args.starvector_k,
         refine=args.refine,
     )
     print("\n=== summary ===")

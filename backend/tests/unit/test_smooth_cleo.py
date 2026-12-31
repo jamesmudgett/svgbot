@@ -113,9 +113,14 @@ def test_cleo_hybrid_smoothing_swaps_lines_for_curves_and_preserves_score():
         f"smoothed cleo SVG must be dominated by curve commands "
         f"(curves={smoothed_curves}, lines={smoothed_lines})"
     )
-    assert smoothed_curves >= base_curves, (
-        f"smoothed cleo SVG must have at least as many curves as the choppy "
-        f"baseline (base_curves={base_curves}, smoothed_curves={smoothed_curves})"
+    assert smoothed_lines <= base_lines, (
+        f"smoothed cleo SVG must not introduce stairstep line commands "
+        f"(base_lines={base_lines}, smoothed_lines={smoothed_lines})"
+    )
+    smoothed_paths = len(re.findall(r"<path\b", smoothed_svg, re.IGNORECASE))
+    assert smoothed_paths >= 6, (
+        f"cleo SVG must preserve all 6 shapes including the inner 'e' counter "
+        f"(got {smoothed_paths} paths)"
     )
 
     new_dino = score_fn(smoothed_svg)

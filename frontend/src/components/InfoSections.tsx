@@ -53,10 +53,11 @@ export default function InfoSections() {
               ))}
             </ul>
             <p>
-              Each candidate is rasterized back to pixels and ranked with{" "}
-              <strong>DinoScore</strong> (ResNet-50 embedding cosine distance, primary metric) and{" "}
-              <strong>LPIPS</strong> (AlexNet perceptual distance). The winner becomes the base SVG
-              for refinement.
+              Each candidate is rasterized back to pixels and ranked with pure CV metrics:{" "}
+              <strong>Color fidelity</strong> (multi-scale CIELAB Delta-E),{" "}
+              <strong>Edge fidelity</strong> (Scharr gradient alignment plus SSIM), and a{" "}
+              <strong>vector parsimony penalty</strong> so clean Bezier curves beat choppy
+              over-detailed traces.
             </p>
           </article>
 
@@ -151,7 +152,7 @@ export default function InfoSections() {
             <a href="/health" target="_blank" rel="noreferrer">
               <code>GET /health</code>
             </a>
-            : health check and StarVector availability
+            : health check and payment readiness
           </li>
         </ul>
 
