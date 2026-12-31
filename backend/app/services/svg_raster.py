@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from app.services.cairo_compat import cairo_available, rasterize_svg_bytes
+import re
+
+from app.services.cairo_compat import cairo_available, rasterize_svg_bytes, rasterize_svg_rgba
+
+__all__ = ["cairo_available", "rasterize_svg", "rasterize_svg_rgba", "count_paths"]
 
 
 def rasterize_svg(svg: str, width: int, height: int):
@@ -9,6 +13,4 @@ def rasterize_svg(svg: str, width: int, height: int):
 
 
 def count_paths(svg: str) -> int:
-    import re
-
     return len(re.findall(r"<(?:[\w-]+:)?path\b", svg, re.IGNORECASE))

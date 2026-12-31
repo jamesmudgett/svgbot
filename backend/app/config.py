@@ -88,6 +88,10 @@ class Settings(BaseSettings):
     starvector_k_standard: int = 3
     hf_token: str = ""
     dino_score_threshold: float = 0.35
+    # Scoring backend: "cv" uses pure math/OpenCV multi-scale CIELAB + edge
+    # alignment + SVG parsimony (no PyTorch or GPU required). Set to "neural"
+    # to opt back into ResNet-50 + AlexNet LPIPS scoring.
+    scoring_backend: Literal["cv", "neural"] = "cv"
 
     job_ttl_seconds: int = 3600
 
@@ -136,7 +140,9 @@ class Settings(BaseSettings):
     x402_enabled: bool = False
     x402_evm_address: str = ""
     x402_facilitator_url: str = "https://x402.org/facilitator"
+    x402_facilitator_api_key: str = ""
     x402_network: str = "eip155:84532"
+    x402_sync_facilitator_on_start: bool = True
 
     data_dir: str = "./data/jobs"
 

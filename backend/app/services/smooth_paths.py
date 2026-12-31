@@ -116,8 +116,9 @@ def smooth_svg(
             svg, b_svg,
             corner_angle_deg=corner_angle, retention_threshold=retention,
         )
-        # Image retrace deliberately softens the raster before tracing; the
-        # corner histogram on the old stairstepped SVG is not a fair gate.
+        # When tracing from source image, accept if score is within gate and
+        # either corners were preserved or the input was a stairstepped trace
+        # whose false micro-corners dominate the histogram.
         if b_score_ok and (b_corners_ok or b_from_image):
             return b_svg, "supersample", b_dino - base_dino
         logger.info(
@@ -199,51 +200,72 @@ def _smooth_via_image_retrace(
     height: int,
     *,
     kind: str,
-    scale: int = 8,
-    blur_sigma: float = 1.5,
+    scale: int = 4,
+    blur_sigma: float = 0.0,
     max_dimension: int = 2048,
 ) -> str:
-    """Upscale the source raster, pre-clean, blur, and re-trace from scratch.
+    """Upscale the source raster with sub-pixel palette de-fringing and re-trace.
 
-    Re-tracing an already-choppy SVG rasterizes the stairsteps back into the
-    bitmap and VTracer faithfully reproduces them. Starting from the original
-    image at ``scale`` x resolution gives VTracer a smoother silhouette to
-    follow, which is what actually fixes cleo-class logo letterforms.
+    Discovers the image's actual K-color palette (preserving multi-color logos
+    and PNG transparency instead of collapsing to 2 colors), bicubic-upsamples
+    so anti-aliasing encodes sub-pixel contours without rounding sharp corners,
+    and traces with VTracer's spline simplification + path optimization.
     """
     longest = max(width, height)
     if longest <= 0:
         raise ValueError("width and height must be positive")
 
-    eff_scale = max(1, min(int(scale), max_dimension // longest))
-    new_w = max(1, width * eff_scale)
-    new_h = max(1, height * eff_scale)
-
-    big = source.convert("RGB").resize((new_w, new_h), Image.LANCZOS)
+    # Cap supersample scale to 4x (beyond 4x adds runtime without visual gain).
+    target_scale = max(1, min(int(scale), 4, max(1, max_dimension // longest)))
 
     if kind == "logo":
-        cleaned = preprocess.clean_for_tracing(
-            big, kind="logo", palette_size=2, bilateral=True
+        pal = preprocess.discover_palette(source, max_colors=12)
+        cleaned, eff_scale, hex_pal = preprocess.clean_logo_for_tracing(
+            source,
+            palette_rgb=pal.colors_rgb if pal.size > 0 else None,
+            scale=target_scale,
+            defringe=True,
+            max_dimension=max_dimension,
         )
-        grid = vtracer_engine.LOGO_MONO_GRID
-    else:
-        cleaned = preprocess.clean_for_tracing(
-            big, kind=kind, palette_size=6, bilateral=True
+        grid = (
+            vtracer_engine.LOGO_MONO_GRID
+            if pal.size <= (1 if pal.has_transparency else 2)
+            else vtracer_engine.LOGO_SMOOTH_GRID
         )
-        grid = vtracer_engine.LOGO_SMOOTH_GRID
+        svg, _ = vtracer_engine.auto_tune(
+            cleaned,
+            width,
+            height,
+            grid=grid,
+            original_img=source,
+            scale=eff_scale,
+            kind="logo",
+            palette=hex_pal if hex_pal else None,
+        )
+        return svg
 
-    arr = np.array(cleaned.convert("RGB"))
-    palette = _extract_palette(arr)
-
-    if blur_sigma > 0:
-        arr = cv2.GaussianBlur(arr, (0, 0), blur_sigma)
-        # Blurring a hard palette creates intermediate grays that VTracer traces
-        # as near-black fills. Snap back to the pre-blur palette so brand colors
-        # survive the edge-softening pass.
-        arr = _snap_to_palette(arr, palette)
+    eff_scale = max(1, min(target_scale, 2))
+    new_w = max(1, width * eff_scale)
+    new_h = max(1, height * eff_scale)
+    big = source.convert("RGBA").resize((new_w, new_h), Image.Resampling.BICUBIC)
+    cleaned = preprocess.clean_for_tracing(
+        big, kind=kind, palette_size=0, bilateral=True
+    )
+    if blur_sigma > 0 and eff_scale >= 2:
+        arr = np.array(cleaned.convert("RGB"))
+        arr = cv2.GaussianBlur(arr, (0, 0), min(float(blur_sigma), 0.8))
         cleaned = Image.fromarray(arr, mode="RGB")
 
-    svg, _ = vtracer_engine.auto_tune(cleaned, new_w, new_h, grid=grid)
-    return _renormalize_viewbox(svg, width, height, eff_scale)
+    svg, _ = vtracer_engine.auto_tune(
+        cleaned,
+        width,
+        height,
+        grid=vtracer_engine.LOGO_SMOOTH_GRID,
+        original_img=source,
+        scale=eff_scale,
+        kind=kind,
+    )
+    return svg
 
 
 def _smooth_via_supersample(

@@ -26,6 +26,24 @@ def cairo_available() -> bool:
         return False
 
 
+def rasterize_svg_rgba(svg: str, width: int, height: int) -> Image.Image:
+    """Rasterize SVG to RGBA PIL preserving transparency when Cairo is present."""
+    if cairo_available():
+        try:
+            import cairosvg
+
+            png_bytes = cairosvg.svg2png(
+                bytestring=svg.encode("utf-8"),
+                output_width=width,
+                output_height=height,
+            )
+            return Image.open(BytesIO(png_bytes)).convert("RGBA")
+        except Exception:
+            pass
+
+    return _rasterize_svg_via_pdf(svg, width, height).convert("RGBA")
+
+
 def rasterize_svg_bytes(svg: str, width: int, height: int) -> Image.Image:
     """Rasterize SVG to RGB PIL; uses Cairo when present, else svglib/reportlab."""
     if cairo_available():
@@ -76,12 +94,19 @@ def _rasterize_svg_via_pdf(svg: str, width: int, height: int) -> Image.Image:
 
 
 def clean_svg_without_cairo(svg_text: str) -> str:
-    from bs4 import BeautifulSoup
+    try:
+        from bs4 import BeautifulSoup
 
-    soup = BeautifulSoup(svg_text, "xml")
-    cleaned = soup.prettify()
+        soup = BeautifulSoup(svg_text, "xml")
+        cleaned = soup.prettify()
+    except ImportError:
+        from xml.dom import minidom
+
+        cleaned = minidom.parseString(svg_text.encode("utf-8")).toprettyxml(indent="  ")
     return "\n".join(
-        line for line in cleaned.split("\n") if not line.strip().startswith("<?xml")
+        line
+        for line in cleaned.split("\n")
+        if line.strip() and not line.strip().startswith("<?xml")
     )
 
 

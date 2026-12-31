@@ -9,6 +9,7 @@ from PIL import Image
 
 from app.config import EngineChoice, QualityTier, get_settings
 from app.services import (
+    cv_score,
     preprocess,
     refine,
     smooth_paths,
@@ -113,7 +114,9 @@ def _pick_best_candidate(candidates: list[_Candidate], kind: str) -> _Candidate:
 
     def score(c: _Candidate) -> float:
         if kind == "logo":
-            return (c.dino + c.lpips) / 2.0
+            return (c.dino + c.lpips) / 2.0 - cv_score.complexity_penalty(
+                c.svg, kind="logo"
+            )
         return c.dino
 
     ranked = sorted(candidates, key=score, reverse=True)
@@ -148,12 +151,33 @@ def _run_starvector(
     )
 
 
+def _logo_subpixel_scale(width: int, height: int, max_dim: int = 2048) -> int:
+    """Choose a bicubic sub-pixel upsampling scale for flat logos.
+
+    Small/medium anti-aliased logos (e.g. 225-512 px) gain major curve and
+    corner precision when upsampled 3x before palette snapping; already-large
+    logos (1024+ px) trace cleanly at 1x-2x without wasting CPU.
+    """
+    longest = max(width, height, 1)
+    if longest <= 384:
+        desired = 4
+    elif longest <= 768:
+        desired = 3
+    elif longest <= 1280:
+        desired = 2
+    else:
+        desired = 1
+    return max(1, min(desired, max(1, max_dim // longest)))
+
+
 def _run_vtracer(
     img: Image.Image, width: int, height: int, kind: str
 ) -> _Candidate | None:
     grid = vtracer_engine.LOGO_GRID if kind == "logo" else vtracer_engine.DEFAULT_GRID
     try:
-        svg, dino = vtracer_engine.auto_tune(img, width, height, grid=grid)
+        svg, dino = vtracer_engine.auto_tune(
+            img, width, height, grid=grid, kind=kind
+        )
     except Exception as exc:
         logger.warning("VTracer auto-tune failed: %s", exc)
         return None
@@ -164,29 +188,36 @@ def _run_vtracer(
 def _run_vtracer_mono(
     img: Image.Image, width: int, height: int, kind: str
 ) -> _Candidate | None:
-    """Binary 2-color tracing pass for monochrome logos (e.g. cleo).
+    """Sub-pixel 2-color (or 1-color + alpha) tracing pass for monochrome logos.
 
-    Two-color brand marks are the worst case for the standard smooth pipeline:
-    palette=6 cleaning preserves anti-aliasing color drift across letterforms,
-    so vtracer traces every glyph in a slightly different shade and adds tiny
-    sub-pixel sliver paths along AA edges. This pass instead snaps to *exactly*
-    2 colors so the entire foreground collapses to a single fill, then traces
-    in binary mode for a clean few-path output.
-
-    Returns ``None`` for non-logo images (or if the pipeline fails) so the
-    orchestrator can ignore it without raising.
+    Uses interior-pixel CIELAB palette discovery + bicubic sub-pixel upsampling
+    so every glyph collapses to exact brand colors with crisp curves and zero
+    anti-aliasing color drift.
     """
     if kind != "logo":
         return None
+    settings = get_settings()
     try:
-        cleaned = preprocess.clean_for_tracing(
+        pal = preprocess.discover_palette(img, max_colors=2)
+        target_k = 1 if pal.has_transparency else 2
+        pal_rgb = pal.colors_rgb[:target_k] if pal.size > 0 else None
+        scale = _logo_subpixel_scale(width, height, settings.max_image_dimension)
+        cleaned, eff_scale, hex_pal = preprocess.clean_logo_for_tracing(
             img,
-            kind="logo",
-            palette_size=2,
-            bilateral=True,
+            palette_rgb=pal_rgb,
+            scale=scale,
+            defringe=False,
+            max_dimension=settings.max_image_dimension,
         )
         svg, _ = vtracer_engine.auto_tune(
-            cleaned, width, height, grid=vtracer_engine.LOGO_MONO_GRID
+            cleaned,
+            width,
+            height,
+            grid=vtracer_engine.LOGO_MONO_GRID,
+            original_img=img,
+            scale=eff_scale,
+            kind="logo",
+            palette=hex_pal if hex_pal else None,
         )
     except Exception as exc:
         logger.warning("VTracer monochrome pass failed: %s", exc)
@@ -205,27 +236,52 @@ def _run_vtracer_mono(
 def _run_vtracer_smooth(
     img: Image.Image, width: int, height: int, kind: str
 ) -> _Candidate | None:
-    """VTracer over a palette-quantized + denoised version of the image.
+    """Palette-discovered, AA-defringed, smooth-curve VTracer pass.
 
-    By snapping every pixel to a small palette before tracing, VTracer sees
-    perfectly-flat color regions with crisp edges instead of JPEG/AA noise,
-    so it produces smoother curves with far fewer control points. The output
-    is still scored against the *original* image so it competes fairly with
-    the noisy-input candidates in the ensemble.
+    For logos, discovers the exact K-color interior palette (preserving
+    multi-color brand marks and transparent PNGs without inventing fake AA halo
+    colors), bicubic-upsamples for sub-pixel boundary precision, removes
+    3rd-color edge fringes, and sweeps clean spline simplification settings.
     """
     settings = get_settings()
     if not settings.vtracer_smooth_enabled or kind == "photo":
         return None
     try:
-        cleaned = preprocess.clean_for_tracing(
-            img,
-            kind=kind,
-            palette_size=settings.vtracer_smooth_palette_size,
-            bilateral=settings.vtracer_smooth_bilateral,
-        )
-        svg, _ = vtracer_engine.auto_tune(
-            cleaned, width, height, grid=vtracer_engine.LOGO_SMOOTH_GRID
-        )
+        if kind == "logo":
+            pal = preprocess.discover_palette(img, max_colors=12)
+            scale = _logo_subpixel_scale(width, height, settings.max_image_dimension)
+            cleaned, eff_scale, hex_pal = preprocess.clean_logo_for_tracing(
+                img,
+                palette_rgb=pal.colors_rgb if pal.size > 0 else None,
+                scale=scale,
+                defringe=True,
+                max_dimension=settings.max_image_dimension,
+            )
+            svg, _ = vtracer_engine.auto_tune(
+                cleaned,
+                width,
+                height,
+                grid=vtracer_engine.LOGO_SMOOTH_GRID,
+                original_img=img,
+                scale=eff_scale,
+                kind="logo",
+                palette=hex_pal if hex_pal else None,
+            )
+        else:
+            cleaned = preprocess.clean_for_tracing(
+                img,
+                kind=kind,
+                palette_size=settings.vtracer_smooth_palette_size,
+                bilateral=settings.vtracer_smooth_bilateral,
+            )
+            svg, _ = vtracer_engine.auto_tune(
+                cleaned,
+                width,
+                height,
+                grid=vtracer_engine.LOGO_SMOOTH_GRID,
+                original_img=img,
+                kind=kind,
+            )
     except Exception as exc:
         logger.warning("VTracer smooth pass failed: %s", exc)
         return None
@@ -327,7 +383,7 @@ def vectorize_bytes(
         _announce(sm, "VTracer smooth", "vtracer_smooth")
 
     run_mono = engine == "vtracer_mono" or (
-        engine == "auto" and kind == "logo"
+        engine == "auto" and kind == "logo" and is_mono
     )
     if run_mono:
         report("vtracer_mono", "VTracer monochrome: palette=2 binary trace...")
@@ -368,7 +424,7 @@ def vectorize_bytes(
     refine_cap = _refine_passes_for_quality(quality, settings.refine_max_passes)
     try:
         result = refine.iterative_refine(
-            img, base.svg, width, height, max_passes=refine_cap
+            img, base.svg, width, height, kind=kind, max_passes=refine_cap
         )
     except Exception as exc:
         logger.warning("refinement failed, keeping base SVG: %s", exc)
