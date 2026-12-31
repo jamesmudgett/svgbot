@@ -123,6 +123,7 @@ class AgentApiPaymentInfo(BaseModel):
     agent_instructions_url: str
     mpp: dict[str, Any] | None = None
     x402: dict[str, Any] | None = None
+    aws_billing: dict[str, Any] | None = None
 
 
 class AgentApiDocument(BaseModel):

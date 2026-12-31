@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Request
 
+from app.api.agent_docs import active_protocols
 from app.api.agent_docs import router as agent_router
 from app.config import get_settings
 from app.payments.pricing import pricing_tiers_summary
@@ -16,20 +17,14 @@ API_VERSION = "0.2.0"
 async def health(request: Request):
     settings = get_settings()
     payment_status = getattr(request.app.state, "payment_status", None)
-    protocols: list[str] = []
-    if payment_status:
-        if payment_status.get("mpp", {}).get("configured"):
-            protocols.append("mpp")
-        if payment_status.get("x402", {}).get("configured"):
-            protocols.append("x402")
-
     return {
         "status": "ok",
         "api_version": API_VERSION,
         "payments": settings.payments_enabled,
         "free_web_ui": bool(settings.payments_free_web_ui),
         "web_ui_free_rate_limit_per_hour": max(0, settings.web_ui_free_rate_limit_per_hour),
-        "payment_protocols": protocols,
+        "payment_protocols": active_protocols(request),
+        "aws_billing": payment_status.get("aws_billing") if payment_status else None,
         "mpp": payment_status.get("mpp") if payment_status else {
             "configured": False,
             "recipient": settings.mpp_tempo_recipient or None,
