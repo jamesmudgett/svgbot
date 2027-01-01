@@ -4,7 +4,7 @@ import io
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from app.config import get_settings
 from app.services import orchestrator
@@ -199,38 +199,82 @@ def test_vectorize_bytes_high_quality_respects_settings_cap(
     assert abs(captured["max_passes"] - settings.refine_max_passes) <= 1
 
 
-def test_vectorize_bytes_auto_engine_emits_monochrome_candidate_for_cleo_like_logo(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    seen_engines: list[str] = []
-
-    real_run_vtracer = orchestrator._run_vtracer
-    real_run_smooth = orchestrator._run_vtracer_smooth
-    real_mono = orchestrator._run_vtracer_mono
-
-    def tracked_vtracer(img, w, h, kind):
-        seen_engines.append("vtracer")
-        return real_run_vtracer(img, w, h, kind)
-
-    def tracked_smooth(img, w, h, kind):
-        seen_engines.append("vtracer_smooth")
-        return real_run_smooth(img, w, h, kind)
-
-    def tracked_mono(img, w, h, kind):
-        seen_engines.append("vtracer_mono")
-        return real_mono(img, w, h, kind)
-
-    monkeypatch.setattr(orchestrator, "_run_vtracer", tracked_vtracer)
-    monkeypatch.setattr(orchestrator, "_run_vtracer_smooth", tracked_smooth)
-    monkeypatch.setattr(orchestrator, "_run_vtracer_mono", tracked_mono)
-
-    orchestrator.vectorize_bytes(
+def test_vectorize_bytes_auto_engine_emits_monochrome_candidate_for_cleo_like_logo():
+    out = orchestrator.vectorize_bytes(
         _make_logo_png(),
         quality="standard",
         engine="auto",
         fontless=True,
     )
-    assert "vtracer_mono" in seen_engines
+    assert any(c["engine"] == "vtracer_mono" for c in out.candidate_scores)
+
+
+def test_high_auto_flat_jpeg_uses_one_trace(monkeypatch: pytest.MonkeyPatch):
+    """A compressed logo has many raw RGB values but only three interior colors."""
+    img = Image.new("RGB", (320, 320), "#D8E9E3")
+    draw = ImageDraw.Draw(img)
+    draw.ellipse((40, 40, 280, 280), fill="#3C6246")
+    draw.ellipse((80, 80, 240, 240), fill="#FEFFFD")
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=85)
+
+    calls = []
+    trace = orchestrator.vtracer_engine.vectorize
+
+    def track_trace(image, **kwargs):
+        calls.append(image.size)
+        return trace(image, **kwargs)
+
+    def unexpected_pass(*args, **kwargs):
+        pytest.fail("An accepted flat logo should not be refined or retraced")
+
+    monkeypatch.setattr(orchestrator.vtracer_engine, "vectorize", track_trace)
+    monkeypatch.setattr(orchestrator.refine, "iterative_refine", unexpected_pass)
+    monkeypatch.setattr(orchestrator.smooth_paths, "smooth_svg", unexpected_pass)
+    out = orchestrator.vectorize_bytes(buf.getvalue(), quality="high")
+    assert calls == [(1280, 1280)]
+    assert out.candidates_tried == 1 and out.engine == "vtracer_smooth"
+    assert out.smoothing_method == "supersample" and out.refine_passes == 0
+    assert out.dino_score >= 0.94 and out.lpips >= 0.95
+    assert out.path_count >= 3 and 'viewBox="0 0 320 320"' in out.svg
+
+
+def test_flat_logo_rejects_missing_interior_detail():
+    img = Image.new("RGB", (512, 512), "white")
+    ImageDraw.Draw(img).rectangle((100, 100, 105, 105), fill="black")
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512">'
+        '<rect width="512" height="512" fill="white"/></svg>'
+    )
+    assert orchestrator.cv_score.score_flat_logo(img, svg) is None
+
+
+def test_flat_logo_rejects_dropped_accent(monkeypatch: pytest.MonkeyPatch):
+    img = Image.new("RGB", (128, 128), "white")
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((32, 32, 96, 96), fill="black")
+    draw.rectangle((12, 12, 15, 15), fill="red")
+    missing_red = '<svg><path fill="#FFFFFF"/><path fill="#000000"/></svg>'
+    monkeypatch.setattr(
+        orchestrator.vtracer_engine, "trace_candidate", lambda *a, **kw: missing_red
+    )
+    monkeypatch.setattr(orchestrator.cv_score, "score_flat_logo", lambda *a: (1.0, 1.0))
+    assert orchestrator._try_flat_logo(img, is_mono=False) is None
+
+
+def test_rejected_flat_trace_keeps_full_high_search(monkeypatch: pytest.MonkeyPatch):
+    checked = []
+
+    def reject_trace(img, svg):
+        checked.append(svg)
+        return None
+
+    monkeypatch.setattr(orchestrator.cv_score, "score_flat_logo", reject_trace)
+    out = orchestrator.vectorize_bytes(_make_logo_png(), quality="high")
+    assert len(checked) == 1
+    assert {c["engine"] for c in out.candidate_scores} == {
+        "vtracer", "vtracer_smooth", "vtracer_mono"
+    }
 
 
 def test_vectorize_bytes_runs_mono_pass_for_monochrome_image_classified_as_illustration(
@@ -238,6 +282,7 @@ def test_vectorize_bytes_runs_mono_pass_for_monochrome_image_classified_as_illus
 ):
     monkeypatch.setattr(orchestrator.preprocess, "is_monochrome_logo", lambda arr: True)
     monkeypatch.setattr(orchestrator, "classify_image", lambda stats: "illustration")
+    monkeypatch.setattr(get_settings(), "path_smoothing_enabled", False)
 
     seen: list[str] = []
     real_mono = orchestrator._run_vtracer_mono

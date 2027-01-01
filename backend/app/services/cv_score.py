@@ -258,6 +258,23 @@ def complexity_penalty(svg: str, kind: str = "logo") -> float:
     return float(min(0.06, path_pen + cmd_pen))
 
 
+def score_flat_logo(original: Image.Image, svg: str) -> tuple[float, float] | None:
+    """Accept a single opaque logo trace only if global and local details agree."""
+    rendered = rasterize_svg(svg, *original.size)
+    # The usual scores downsample to 512 px. Check full resolution as well:
+    # a missing dot or counter can vanish in the average. Tolerate narrow
+    # anti-aliasing bands, but not a whole 5x5 patch of large RGB errors.
+    diff = cv2.absdiff(np.asarray(original.convert("RGB")), np.asarray(rendered))
+    errors = diff.max(axis=2)
+    if cv2.erode(errors, np.ones((5, 5), np.uint8)).max() > 48:
+        return None
+    color = color_fidelity_score(original, rendered)
+    edge = edge_fidelity_score(original, rendered)
+    if color < 0.94 or edge < 0.95 or rank_score(color, edge, svg) < 0.92:
+        return None
+    return color, edge
+
+
 def score_svg_cv(
     original: Image.Image, svg: str, width: int, height: int
 ) -> tuple[float, float]:

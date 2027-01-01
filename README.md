@@ -38,11 +38,11 @@ The input image is loaded in RGBA (preserving transparency), checked against per
 
 ### Phase 2: Multi-strategy CV candidate generation
 
-The default engine is **`auto`**: SvgBot runs every applicable tracing pass, scores each candidate against the original image, and picks the cleanest high-fidelity winner.
+The default engine is **`auto`**. For opaque logos with 2-6 distinct interior colors and strong evidence of flat fills, Auto first tries one balanced spline trace at the final smoothing resolution. It accepts that trace only if it retains the palette, passes color, edge and complexity checks, and has no large interior errors at full resolution. This avoids redundant tracing and refinement on both Standard and High. If any check fails, Auto runs the full search below. Explicit engine choices keep their usual behavior.
 
 | Engine | Best for | What it does |
 |--------|----------|--------------|
-| **Auto** | Best overall accuracy | Runs every applicable pass below and ranks them with a kind-aware perceptual + parsimony objective. Default. |
+| **Auto** | Best overall accuracy | Tries a single trace for flat logos when eligible. Otherwise ranks applicable passes by visual fidelity and vector complexity. Default. |
 | **VTracer** | Photos, gradients, many colors | Direct color-region tracing with logo- or photo-specific parameter grids (`LOGO_GRID` / `DEFAULT_GRID`). |
 | **VTracer smooth** | Multi-color logos, icons, brand marks | Bicubic sub-pixel upsampling, exact discovered `K`-color Lab snap, neighborhood-constrained AA de-fringing (eliminates 3rd-color edge halos while preserving narrow strokes and tiny highlights), and spline simplification (`LOGO_SMOOTH_GRID`). Skipped for photos. |
 | **VTracer mono** | 1-2 color brand marks and wordmarks | Exact 1-2 color sub-pixel trace (`LOGO_MONO_GRID`) that collapses anti-aliasing drift into clean minimal Bezier paths. Runs automatically on monochrome logos. |

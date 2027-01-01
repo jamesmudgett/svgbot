@@ -63,6 +63,23 @@ def test_clean_for_tracing_illustration_skips_palette_snap():
     assert unique > 4
 
 
+def test_logo_snap_constrains_only_edges_with_nearby_seeds():
+    palette = np.array([[0, 0, 0], [255, 255, 255], [150, 150, 150]], dtype=np.uint8)
+    pixels = np.full((20, 32, 4), 255, dtype=np.uint8)
+    pixels[:, :8, :3] = 0
+    pixels[:, 8, :3] = 130  # Blend near black and white but closest to gray.
+    pixels[:, 15:18, :3] = 150  # A genuine thin gray stroke.
+    pixels[:, 20:, :3] = 130  # No nearby seed at the far right.
+    pixels[0, :, 3] = 0
+    cleaned, _, _ = preprocess.clean_logo_for_tracing(
+        Image.fromarray(pixels), palette_rgb=palette
+    )
+    assert cleaned.getpixel((8, 10)) == (255, 255, 255, 255)
+    assert cleaned.getpixel((16, 10)) == (150, 150, 150, 255)
+    assert cleaned.getpixel((30, 10)) == (150, 150, 150, 255)
+    assert cleaned.getpixel((8, 0))[3] == 0
+
+
 def test_is_monochrome_logo_detects_two_color_image():
     """A bg + foreground (with a tiny bit of anti-aliasing) must be classified
     as monochrome so the orchestrator runs the dedicated 2-color tracing pass."""

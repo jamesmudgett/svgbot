@@ -301,6 +301,23 @@ def vectorize(img: Image.Image, **params) -> str:
         out.unlink(missing_ok=True)
 
 
+def trace_candidate(
+    img: Image.Image,
+    width: int,
+    height: int,
+    preset: dict,
+    *,
+    scale: int,
+    palette: list[str] | None,
+) -> str:
+    """Apply one grid preset and map the result to source coordinates."""
+    params = _scale_params(preset, scale)
+    if palette and _HAS_VTRACER_V1 and params.get("colormode", "color") != "binary":
+        params["palette"] = palette
+    svg = vectorize(img, **params)
+    return _renormalize_viewbox(svg, width, height, scale) if scale != 1 else svg
+
+
 def auto_tune(
     img: Image.Image,
     width: int,
@@ -328,13 +345,10 @@ def auto_tune(
     best_dino = -1.0
 
     for raw_params in grid:
-        params = _scale_params(raw_params, scale)
-        if palette and _HAS_VTRACER_V1 and params.get("colormode", "color") != "binary":
-            params["palette"] = palette
         try:
-            svg = vectorize(img, **params)
-            if scale != 1:
-                svg = _renormalize_viewbox(svg, width, height, scale)
+            svg = trace_candidate(
+                img, width, height, raw_params, scale=scale, palette=palette
+            )
             dino, lpips = score_svg(target, svg, width, height)
             r = cv_score.rank_score(dino, lpips, svg, kind=kind)
             if r > best_rank:
@@ -345,11 +359,6 @@ def auto_tune(
             continue
 
     if not best_svg:
-        fallback_params = _scale_params({}, scale)
-        if palette and _HAS_VTRACER_V1:
-            fallback_params["palette"] = palette
-        best_svg = vectorize(img, **fallback_params)
-        if scale != 1:
-            best_svg = _renormalize_viewbox(best_svg, width, height, scale)
+        best_svg = trace_candidate(img, width, height, {}, scale=scale, palette=palette)
         best_dino, _ = score_svg(target, best_svg, width, height)
     return best_svg, best_dino

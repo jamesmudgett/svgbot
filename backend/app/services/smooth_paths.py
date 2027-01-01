@@ -112,19 +112,20 @@ def smooth_svg(
             logger.warning("smooth_paths: scoring B failed: %s", exc)
             b_dino = -math.inf
         b_score_ok = b_dino >= base_dino - max_delta
-        b_corners_ok = _preserves_corners(
-            svg, b_svg,
-            corner_angle_deg=corner_angle, retention_threshold=retention,
-        )
-        # When tracing from source image, accept if score is within gate and
-        # either corners were preserved or the input was a stairstepped trace
-        # whose false micro-corners dominate the histogram.
-        if b_score_ok and (b_corners_ok or b_from_image):
+        # Source retraces are gated only by fidelity: the base trace can have
+        # false stair-step corners. Avoid sampling every curve in that case.
+        if b_score_ok and (
+            b_from_image
+            or _preserves_corners(
+                svg, b_svg,
+                corner_angle_deg=corner_angle, retention_threshold=retention,
+            )
+        ):
             return b_svg, "supersample", b_dino - base_dino
         logger.info(
-            "smooth_paths: B rejected (score_ok=%s corners_ok=%s from_image=%s "
+            "smooth_paths: B rejected (score_ok=%s from_image=%s "
             "dino %.4f vs %.4f); falling back to bezier refit",
-            b_score_ok, b_corners_ok, b_from_image, b_dino, base_dino,
+            b_score_ok, b_from_image, b_dino, base_dino,
         )
 
     # --- Approach A: Schneider Bezier refit --------------------------------
