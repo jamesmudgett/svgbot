@@ -205,7 +205,7 @@ If your deployment pins the previous `$0.02` cap, set `X402_MAX_PRICE_USD=0.03` 
 - **Transparent headers:** Both `402` challenges and `200` paid responses include `X-SvgBot-Complexity-Tier`, `X-SvgBot-Complexity-Score`, and `X-SvgBot-Price-USD` (exposed via CORS alongside `PAYMENT-REQUIRED`, `PAYMENT-RESPONSE`, `WWW-Authenticate`, and `Payment-Receipt`).
 - **Anti-underpayment protection:** Complexity is re-evaluated on every paid retry. AWS quotes also bind the image and options. AWS captures payment when issuing a token, before SvgBot accepts the retry.
 - **Optional free web UI tier:** Set `PAYMENTS_FREE_WEB_UI=true` (with `WEB_UI_ALLOWED_ORIGINS` and `WEB_UI_FREE_RATE_LIMIT_PER_HOUR`, default `3`) to keep the browser UI free up to an hourly per-IP cap while agents pay on the API.
-- **Coinbase CDP mainnet auth:** Set `X402_CDP_API_KEY_ID` and `X402_CDP_API_KEY_SECRET` (with optional `cdp-sdk` installed) to authenticate automatically against `https://api.cdp.coinbase.com/platform/v2/x402` for Base mainnet (`eip155:8453`).
+- **Coinbase CDP auth:** The backend includes `cdp-sdk`. Set `X402_CDP_API_KEY_ID` and `X402_CDP_API_KEY_SECRET` to use `https://api.cdp.coinbase.com/platform/v2/x402` in place of the default facilitator. Choose the network separately with `X402_NETWORK` (`eip155:8453` for Base mainnet).
 
 Enable x402 and/or MPP in `backend/.env`:
 

@@ -5,6 +5,8 @@ import traceback
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.api.discovery import router as discovery_router
 from app.api.jobs import router as jobs_router
@@ -16,6 +18,22 @@ logging.basicConfig(level=logging.INFO)
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
+
+
+class PublicHTTPSMiddleware:
+    """DigitalOcean terminates TLS before forwarding to the API container."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["scheme"] == "http":
+            # Limit this to the public domains in the App Platform specs.
+            # Local HTTP still works without trusting forwarded headers.
+            host = Headers(scope=scope).get("host", "").lower()
+            if host in {"api.svg.bot", "svg.bot", "www.svg.bot"}:
+                scope = {**scope, "scheme": "https"}
+        await self.app(scope, receive, send)
 
 
 @asynccontextmanager
@@ -45,6 +63,8 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 # Access-Control-Allow-Origin and expose PAYMENT-REQUIRED / PAYMENT-RESPONSE
 # and complexity pricing headers on HTTP 402 responses too.
 configure_payments(app)
+# Normalize before the payment SDKs or discovery routes construct absolute URLs.
+app.add_middleware(PublicHTTPSMiddleware)
 
 origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
 app.add_middleware(

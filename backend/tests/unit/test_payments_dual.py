@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from app.api.discovery import router as discovery_router
 from app.api.jobs import router as jobs_router
 from app.config import Settings
+from app.main import PublicHTTPSMiddleware
 from app.payments.setup import _build_cdp_auth_provider, configure_payments
 from tests.unit.test_x402 import (
     TEST_EVM_ADDRESS,
@@ -230,7 +231,8 @@ def test_dual_x402_and_mpp_coexist_on_same_endpoint(
     assert status["x402"]["configured"] is True
     assert status["mpp"]["configured"] is True
 
-    client = TestClient(app)
+    app.add_middleware(PublicHTTPSMiddleware)
+    client = TestClient(app, base_url="http://api.svg.bot")
 
     # 1. Discovery lists both protocols
     disc = client.get("/.well-known/mpp-discovery").json()
@@ -242,6 +244,7 @@ def test_dual_x402_and_mpp_coexist_on_same_endpoint(
     }
     for protocol in ("mpp", "x402"):
         payment = agent_doc["payment"][protocol]
+        assert payment["estimate_endpoint"] == "https://api.svg.bot/api/estimate"
         assert payment["dynamic_pricing"] is True
         assert payment["max_price_usd"] == "0.03"
         assert payment["pricing_tiers"] == tiers
@@ -254,6 +257,8 @@ def test_dual_x402_and_mpp_coexist_on_same_endpoint(
     )
     assert unpaid.status_code == 402
     assert unpaid.headers.get("payment-required"), "must advertise x402 challenge"
+    challenge = json.loads(base64.b64decode(unpaid.headers["payment-required"]))
+    assert challenge["resource"]["url"] == "https://api.svg.bot/api/vectorize"
     assert (unpaid.headers.get("www-authenticate") or "").startswith(
         "Payment "
     ), "must also advertise MPP challenge"
@@ -285,6 +290,31 @@ def test_dual_x402_and_mpp_coexist_on_same_endpoint(
     assert fac.verify_calls == 1
     assert fac.settle_calls == 1
     assert mpp_fake.verify_calls == 1  # unchanged
+
+
+def test_bundled_cdp_sdk_signs_facilitator_requests():
+    """Exercise the production signer offline, without injecting a JWT stub."""
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    key = Ed25519PrivateKey.generate()
+    public = key.public_key()
+    secret = base64.b64encode(key.private_bytes_raw() + public.public_bytes_raw()).decode()
+    provider = _build_cdp_auth_provider(
+        api_key_id="test-key",
+        api_key_secret=secret,
+        facilitator_url="https://api.cdp.coinbase.com/platform/v2/x402",
+    )
+    headers = provider.get_auth_headers()
+    for request_headers, method, path in (
+        (headers.supported, "GET", "supported"),
+        (headers.verify, "POST", "verify"),
+        (headers.settle, "POST", "settle"),
+    ):
+        token = request_headers["Authorization"].removeprefix("Bearer ")
+        claims = jwt.decode(token, public, algorithms=["EdDSA"], issuer="cdp")
+        assert claims["sub"] == "test-key"
+        assert claims["uris"] == [f"{method} api.cdp.coinbase.com/platform/v2/x402/{path}"]
 
 
 def test_cdp_mainnet_auth_provider_and_auto_url(monkeypatch: pytest.MonkeyPatch):
