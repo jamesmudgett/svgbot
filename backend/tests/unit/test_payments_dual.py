@@ -287,6 +287,31 @@ def test_dual_x402_and_mpp_coexist_on_same_endpoint(
     assert mpp_fake.verify_calls == 1  # unchanged
 
 
+def test_bundled_cdp_sdk_signs_facilitator_requests():
+    """Exercise the production signer offline, without injecting a JWT stub."""
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    key = Ed25519PrivateKey.generate()
+    public = key.public_key()
+    secret = base64.b64encode(key.private_bytes_raw() + public.public_bytes_raw()).decode()
+    provider = _build_cdp_auth_provider(
+        api_key_id="test-key",
+        api_key_secret=secret,
+        facilitator_url="https://api.cdp.coinbase.com/platform/v2/x402",
+    )
+    headers = provider.get_auth_headers()
+    for request_headers, method, path in (
+        (headers.supported, "GET", "supported"),
+        (headers.verify, "POST", "verify"),
+        (headers.settle, "POST", "settle"),
+    ):
+        token = request_headers["Authorization"].removeprefix("Bearer ")
+        claims = jwt.decode(token, public, algorithms=["EdDSA"], issuer="cdp")
+        assert claims["sub"] == "test-key"
+        assert claims["uris"] == [f"{method} api.cdp.coinbase.com/platform/v2/x402/{path}"]
+
+
 def test_cdp_mainnet_auth_provider_and_auto_url(monkeypatch: pytest.MonkeyPatch):
     """Setting X402_CDP_API_KEY_ID/SECRET switches default testnet URL to CDP mainnet
     and generates per-endpoint JWT headers."""

@@ -41,7 +41,7 @@ X402_NETWORK=eip155:84532
 X402_FACILITATOR_URL=https://x402.org/facilitator
 # Optional Bearer token if using an authenticated facilitator:
 X402_FACILITATOR_API_KEY=
-# Optional Coinbase CDP mainnet facilitator (install cdp-sdk; auto-switches URL):
+# Optional Coinbase CDP facilitator (auto-switches the default URL, not the network):
 X402_CDP_API_KEY_ID=
 X402_CDP_API_KEY_SECRET=
 X402_DYNAMIC_PRICING=true
@@ -66,7 +66,7 @@ WORKER_MAX_QUEUE_SIZE=64
 WORKER_EXECUTION_MODE=process
 ```
 
-Both `x402[fastapi,evm]` and `pympp>=0.35.0` are included in `backend/requirements.txt` and `backend/Dockerfile` out of the box (for Coinbase CDP mainnet JWT auth, also install `cdp-sdk`).
+The default backend image installs `x402[fastapi,evm]`, `cdp-sdk` for Coinbase JWT authentication, and `pympp` from `backend/requirements.txt`.
 
 For EVM, confirm readiness via `GET /health`: verify `"payments": true`, `"payment_protocols"` includes `"x402"`, and `"x402.configured"` is `true`. Note that `https://x402.org/facilitator` supports Base Sepolia (`eip155:84532`); for Base mainnet (`eip155:8453`), point `X402_FACILITATOR_URL` at a mainnet facilitator.
 
