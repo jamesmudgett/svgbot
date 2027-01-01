@@ -271,6 +271,36 @@ def _run_vtracer_smooth(
     )
 
 
+def _try_flat_logo(img: Image.Image, is_mono: bool) -> _Candidate | None:
+    """Try the balanced spline preset at final smoothing resolution first."""
+    settings = get_settings()
+    try:
+        cleaned, scale, palette = preprocess.clean_logo_for_tracing(
+            img,
+            scale=min(4, settings.path_smoothing_supersample_scale),
+            max_dimension=settings.max_image_dimension,
+        )
+        if not palette or is_mono != (len(palette) <= 2):
+            return None
+        grid = (
+            vtracer_engine.LOGO_MONO_GRID if is_mono else vtracer_engine.LOGO_SMOOTH_GRID
+        )
+        svg = vtracer_engine.trace_candidate(
+            cleaned, *img.size, grid[1], scale=scale, palette=palette
+        )
+        # A tiny accent can disappear without materially changing either score.
+        if not all(f'fill="{color}"' in svg for color in palette):
+            return None
+        scores = cv_score.score_flat_logo(img, svg)
+        if scores is None:
+            return None
+        engine = "vtracer_mono" if is_mono else "vtracer_smooth"
+        return _Candidate(svg=svg, dino=scores[0], lpips=scores[1], engine=engine, tried=1)
+    except Exception as exc:
+        logger.warning("Single logo trace failed, trying full search: %s", exc)
+        return None
+
+
 def vectorize_bytes(
     data: bytes,
     *,
@@ -322,10 +352,28 @@ def vectorize_bytes(
             f"lpips={candidate.lpips:.3f} mean={(candidate.dino + candidate.lpips) / 2:.3f}",
         )
 
-    run_vtracer = engine == "vtracer" or (
-        engine == "auto" and (settings.auto_use_ensemble or not candidates)
-    )
-    if run_vtracer:
+    # Interior coverage, not raw RGB count: JPEG compression and anti-aliasing
+    # can introduce thousands of shades into a three-color logo.
+    flat = None
+    if (
+        engine == "auto"
+        and kind == "logo"
+        and settings.auto_use_ensemble
+        and settings.vtracer_smooth_enabled
+        and settings.path_smoothing_enabled
+        and 2 <= stats["palette_size"] <= 6
+        and stats["flat_ratio"] >= 0.75
+        and stats["palette_tight_coverage"] >= 0.99
+        and arr[..., 3].min() == 255
+    ):
+        phase = "vtracer_mono" if is_mono else "vtracer_smooth"
+        report(phase)
+        flat = _try_flat_logo(img, is_mono)
+        if flat:
+            candidates.append(flat)
+            _announce(flat, "VTracer monochrome" if is_mono else "VTracer smooth", phase)
+
+    if not flat and engine in ("auto", "vtracer"):
         report("vtracer", "VTracer: tracing...")
         vt = _run_vtracer(img, width, height, kind)
         if vt:
@@ -335,7 +383,7 @@ def vectorize_bytes(
     run_smooth = engine == "vtracer_smooth" or (
         engine == "auto" and settings.vtracer_smooth_enabled and kind != "photo"
     )
-    if run_smooth:
+    if run_smooth and not flat:
         report("vtracer_smooth", "VTracer smooth: palette + smooth-curve tracing...")
         sm = _run_vtracer_smooth(img, width, height, kind)
         if sm:
@@ -347,7 +395,7 @@ def vectorize_bytes(
     run_mono = engine == "vtracer_mono" or (
         engine == "auto" and kind == "logo" and is_mono
     )
-    if run_mono:
+    if run_mono and not flat:
         report("vtracer_mono", "VTracer monochrome: 2-color sub-pixel trace...")
         mn = _run_vtracer_mono(img, width, height, kind)
         if mn:
@@ -378,14 +426,15 @@ def vectorize_bytes(
     refine_passes = 0
     refine_coverage = 0.0
 
-    refine_cap = _refine_passes_for_quality(quality, settings.refine_max_passes)
-    try:
-        result = refine.iterative_refine(
-            img, base.svg, width, height, kind=kind, max_passes=refine_cap
-        )
-    except Exception as exc:
-        logger.warning("refinement failed, keeping base SVG: %s", exc)
-        result = None
+    result = None
+    if not flat:
+        refine_cap = _refine_passes_for_quality(quality, settings.refine_max_passes)
+        try:
+            result = refine.iterative_refine(
+                img, base.svg, width, height, kind=kind, max_passes=refine_cap
+            )
+        except Exception as exc:
+            logger.warning("refinement failed, keeping base SVG: %s", exc)
     if result and result.passes > 0:
         final_svg = result.svg
         final_dino = result.score
@@ -397,13 +446,17 @@ def vectorize_bytes(
             f"Refinement accepted {refine_passes} pass(es), "
             f"final dino={final_dino:.3f} lpips={final_lpips:.3f}",
         )
-    else:
+    elif not flat:
         report("refining", "Refinement: no overlays improved the base SVG")
 
     smoothing_applied = False
     smoothing_method = "none"
     smoothing_delta = 0.0
-    if settings.path_smoothing_enabled and kind != "photo":
+    if flat:
+        # The accepted candidate already came from the supersampled source.
+        smoothing_applied = True
+        smoothing_method = "supersample"
+    elif settings.path_smoothing_enabled and kind != "photo":
         report("smoothing", "Smoothing edges...")
 
         def _smoothing_score(candidate_svg: str) -> float:
