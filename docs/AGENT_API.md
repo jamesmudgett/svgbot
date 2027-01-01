@@ -6,12 +6,21 @@ Instructions for autonomous agents paying **$0.01 - $0.03 USD per image conversi
 
 | Resource | URL |
 |----------|-----|
+| OpenAPI 3.1 with Tempo offers when MPP is configured | `GET /openapi.json` |
 | Agent instructions (JSON) | `GET /.well-known/agent-api` |
 | MPP / x402 discovery | `GET /.well-known/mpp-discovery` |
 | AWS Marketplace quote-signing public key (when configured) | `GET /.well-known/jwks.json` |
 | Health and payment readiness | `GET /health` |
 
 Replace `https://your-host` with your deployed API base URL (e.g. `http://127.0.0.1:8000` in development).
+
+## How Auto chooses a trace
+
+With `engine=auto`, SvgBot looks at the image's palette, edge density and transparency. It tries several VTracer settings and renders each candidate SVG back to pixels to compare it with the source. For example, a two-color logo can also get a monochrome trace that isolates its solid colors before tracing the outlines. Photos skip the smooth-curve and monochrome passes.
+
+For logos, the ranking balances how closely the colors and contours match, then subtracts a penalty for extra paths and jagged segments. A clean curve can beat a staircase of tiny lines even if their colors match equally well. Illustrations and photos rank by color fidelity across several resolutions. After selection, SvgBot can refine areas that still differ from the original.
+
+The completed job's `result.metrics` includes `engine`, `candidate_scores` and `decision`. For logos, the displayed `mean` is before the path penalty, so the highest mean need not win. The conversion quote covers all the trials for that job.
 
 ## Pricing
 
@@ -223,6 +232,8 @@ Use an [x402 client library](https://docs.x402.org) for your stack rather than h
 ## MPP (Machine Payments Protocol)
 
 SvgBot supports **MPP Tempo charge** (`pympp>=0.35.0`) standalone or **simultaneously alongside x402** on `POST /api/vectorize`, using the exact same dynamic complexity-based pricing tiers.
+
+The [OpenAPI document](https://api.svg.bot/openapi.json) lists the configured Tempo currencies under `paths["/api/vectorize"].post["x-payment-info"].offers`. An `amount` of `null` means the price varies by request, not that the conversion is free. Fixed amounts are in token base units. The runtime `402` challenge determines the exact payment. See [MPP directory submission](MPP_LISTING.md) for registration and validation.
 
 ### Agent steps
 
