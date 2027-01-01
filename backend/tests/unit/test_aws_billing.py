@@ -260,6 +260,11 @@ def test_three_options_share_one_challenge(
     )
     app.state.aws_billing.store = Store()
     client = TestClient(app)
+    probe = challenge(client.post(PATH))
+    assert [a["network"] for a in probe["accepts"]] == ["eip155:84532"]
+    assert probe["extensions"]["bazaar"]["info"]["input"]["method"] == "POST"
+    assert client.post(PATH, data={"quality": "standard"}).status_code == 400
+
     files = {"file": ("logo.png", logo_png, "image/png")}
     response = client.post(PATH, files=files)
     required = challenge(response)

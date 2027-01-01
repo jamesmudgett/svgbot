@@ -296,6 +296,16 @@ class _PaymentMiddleware(BaseHTTPMiddleware):
         if aws_retry and (self._aws is None or has_mpp):
             return JSONResponse({"detail": "Invalid payment method"}, status_code=402)
         use_aws = self._aws is not None and (aws_retry or not (has_x402 or has_mpp))
+        # Coinbase's validator probes with an empty POST. Return the EVM challenge
+        # without issuing an AWS purchase quote for a nonexistent conversion.
+        if (
+            use_aws
+            and not aws_retry
+            and self._x402_middleware is not None
+            and not inputs.too_large
+            and not await request.body()
+        ):
+            use_aws = False
         if use_aws:
             error = await anyio.to_thread.run_sync(inputs.validate_for_billing, self._settings)
             if error is not None:
