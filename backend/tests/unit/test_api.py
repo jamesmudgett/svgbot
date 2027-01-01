@@ -25,6 +25,26 @@ def test_discovery():
     assert body["documentation_url"].endswith("/.well-known/agent-api")
 
 
+@pytest.mark.parametrize(
+    "origin, expected",
+    [
+        ("http://api.svg.bot", "https://api.svg.bot"),
+        ("http://svg.bot", "https://svg.bot"),
+        ("http://www.svg.bot", "https://www.svg.bot"),
+        ("http://localhost:8000", "http://localhost:8000"),
+        ("https://custom.example", "https://custom.example"),
+    ],
+)
+def test_discovery_uses_public_scheme(origin: str, expected: str):
+    api = TestClient(app, base_url=origin)
+    agent = api.get("/.well-known/agent-api").json()
+    discovery = api.get("/.well-known/mpp-discovery").json()
+    assert agent["base_url"] == expected
+    assert agent["payment"]["mpp_discovery_url"] == f"{expected}/.well-known/mpp-discovery"
+    assert discovery["documentation_url"] == f"{expected}/.well-known/agent-api"
+    assert all(f"{expected}/" in step for step in agent["workflow"])
+
+
 def test_agent_api():
     r = client.get("/.well-known/agent-api")
     assert r.status_code == 200
