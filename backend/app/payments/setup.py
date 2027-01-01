@@ -35,6 +35,12 @@ from app.payments.aws_billing import (
     is_aws_payment,
     request_reference,
 )
+from app.payments.discovery import (
+    SERVICE_DESCRIPTION,
+    VECTORIZE_PATH,
+    conversion_price,
+    install_mpp_discovery,
+)
 from app.payments.pricing import (
     ComplexityQuote,
     estimate_complexity,
@@ -45,7 +51,6 @@ from app.services.preprocess import ImageTooLargeError, validate_image_limits
 logger = logging.getLogger(__name__)
 
 _EVM_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
-_VECTORIZE_PATH = "/api/vectorize"
 _TESTNET_FACILITATOR_URL = "https://x402.org/facilitator"
 _CDP_MAINNET_FACILITATOR_URL = "https://api.cdp.coinbase.com/platform/v2/x402"
 
@@ -280,7 +285,7 @@ class _PaymentMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         if (
             request.method.upper() != "POST"
-            or request.url.path != _VECTORIZE_PATH
+            or request.url.path != VECTORIZE_PATH
         ):
             return await call_next(request)
 
@@ -744,6 +749,7 @@ def _configure_mpp(
 
     app.state.mpp = mpp_engine
     status["mpp"]["configured"] = True
+    install_mpp_discovery(app, mpp_engine, settings)
     logger.info(
         "MPP (Tempo charge) configured for POST /api/vectorize "
         "(recipient=%s, chain_id=%d, dynamic=%s)",
@@ -874,13 +880,6 @@ def _configure_x402(
         server.register_extension(bazaar_resource_server_extension)
 
         base_price = _format_usd_price(settings.price_per_conversion_usd)
-        tiers = status["x402"]["pricing_tiers"]
-        price_description = (
-            f"${tiers[0]['price_usd']} to ${tiers[-1]['price_usd']} per conversion "
-            "based on image complexity and quality."
-            if tiers[0]["price_usd"] != tiers[-1]["price_usd"]
-            else f"{base_price} per conversion."
-        )
 
         def _resolve_dynamic_price(context: Any) -> str:
             req = getattr(context.adapter, "_request", None)
@@ -894,7 +893,7 @@ def _configure_x402(
         )
 
         routes = {
-            "POST /api/vectorize": RouteConfig(
+            f"POST {VECTORIZE_PATH}": RouteConfig(
                 accepts=[
                     PaymentOption(
                         scheme="exact",
@@ -907,10 +906,9 @@ def _configure_x402(
                 icon_url="https://svg.bot/assets/SvgBot.png",
                 tags=["svg", "vectorization", "image-processing"],
                 description=(
-                    "SvgBot converts raster logos, icons and illustrations to scalable SVG "
-                    "from an image upload or public URL. Returns a job ID for status at "
+                    f"{SERVICE_DESCRIPTION} Returns a job ID for status at "
                     "GET /api/jobs/{job_id} and SVG download at GET /api/jobs/{job_id}/svg. "
-                    f"{price_description}"
+                    f"{conversion_price(settings)}"
                 ),
                 mime_type="application/json",
                 extensions=_vectorize_discovery(),

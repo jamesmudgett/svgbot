@@ -12,6 +12,7 @@ from app.models.schemas import (
     DiscoveryDocument,
     DiscoveryEndpoint,
 )
+from app.payments.discovery import SERVICE_DESCRIPTION
 from app.payments.pricing import pricing_tiers_summary
 
 router = APIRouter(tags=["agent"])
@@ -51,7 +52,7 @@ def build_discovery(request: Request) -> DiscoveryDocument:
     return DiscoveryDocument(
         name=settings.app_name,
         version="0.2.0",
-        description="High-quality image to fontless SVG conversion for humans and agents.",
+        description=SERVICE_DESCRIPTION,
         price_per_conversion_usd=price,
         documentation_url=f"{base}/.well-known/agent-api",
         endpoints=[
@@ -91,6 +92,7 @@ def build_agent_api(request: Request) -> AgentApiDocument:
             "currency": settings.mpp_tempo_currency or None,
             "recipient": settings.mpp_tempo_recipient or None,
             "discovery": f"{base}/.well-known/mpp-discovery",
+            "openapi": f"{base}/openapi.json",
             "paid_route": "POST /api/vectorize",
             "client_docs": "https://mpp.dev/guides/one-time-payments",
             "headers": {
@@ -189,7 +191,7 @@ def build_agent_api(request: Request) -> AgentApiDocument:
     return AgentApiDocument(
         service=settings.app_name,
         version="0.2.0",
-        description="Image to fontless SVG for autonomous agents (pure math/CV + VTracer).",
+        description=SERVICE_DESCRIPTION,
         base_url=base,
         payment=AgentApiPaymentInfo(
             enabled=payments_on,
