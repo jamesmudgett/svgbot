@@ -27,6 +27,7 @@ from starlette.types import ASGIApp
 
 from app.api.deps import parse_form_bool
 from app.config import EngineChoice, QualityTier, Settings, get_settings
+from app.models.schemas import JobCreateResponse
 from app.payments.aws_billing import (
     AwsBilling,
     decode_header,
@@ -401,7 +402,10 @@ class _PaymentMiddleware(BaseHTTPMiddleware):
             if current:
                 challenge = decode_header(response.headers.get("PAYMENT-REQUIRED", ""))
                 challenge["x402Version"] = 2
-                challenge["resource"] = {"url": aws.endpoint, "mimeType": "application/json"}
+                # Keep the x402 listing metadata alongside the canonical AWS URL.
+                challenge.setdefault("resource", {}).update(
+                    url=aws.endpoint, mimeType="application/json"
+                )
                 challenge.setdefault("accepts", []).append(current)
                 response.headers["PAYMENT-REQUIRED"] = encode_header(challenge)
                 response.headers["Cache-Control"] = "no-store"
@@ -740,6 +744,52 @@ def _configure_mpp(
     return mpp_engine
 
 
+def _vectorize_discovery() -> dict[str, Any]:
+    """Describe the paid form using a public example, never a buyer's input."""
+    from x402.extensions.bazaar import OutputConfig, declare_discovery_extension
+
+    return declare_discovery_extension(
+        body_type="form-data",
+        input={
+            "image_url": "https://svg.bot/assets/fox.png",
+            "quality": "standard",
+            "engine": "auto",
+            "fontless": "true",
+        },
+        input_schema={
+            "type": "object",
+            "anyOf": [{"required": ["image_url"]}, {"required": ["file"]}],
+            "properties": {
+                "image_url": {
+                    "type": "string",
+                    "format": "uri",
+                    "description": "Public HTTP or HTTPS image URL.",
+                },
+                "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "Multipart image upload. Takes precedence over image_url.",
+                },
+                "quality": {
+                    "type": "string",
+                    "enum": list(get_args(QualityTier)),
+                    "default": "standard",
+                },
+                "engine": {
+                    "type": "string",
+                    "enum": list(get_args(EngineChoice)),
+                    "default": "auto",
+                },
+                "fontless": {"type": "string", "enum": ["true", "false"], "default": "true"},
+            },
+        },
+        output=OutputConfig(
+            example={"job_id": "2ac609af-1da5-475f-a322-efa6230bb827"},
+            schema=JobCreateResponse.model_json_schema(),
+        ),
+    )
+
+
 def _configure_x402(
     app: FastAPI,
     settings: Settings,
@@ -767,6 +817,7 @@ def _configure_x402(
         return None
 
     try:
+        from x402.extensions.bazaar import bazaar_resource_server_extension
         from x402.http import FacilitatorConfig, HTTPFacilitatorClient
         from x402.http.middleware.fastapi import payment_middleware  # noqa: F401
         from x402.http.types import PaymentOption, RouteConfig
@@ -774,8 +825,8 @@ def _configure_x402(
         from x402.server import x402ResourceServer
     except ImportError as exc:
         msg = (
-            "x402[fastapi,evm] package not installed "
-            f"(install with: pip install -r backend/requirements-payments.txt): {exc}"
+            "x402[fastapi,evm,extensions] dependencies missing "
+            f"(install with: pip install -r backend/requirements.txt): {exc}"
         )
         logger.warning(msg)
         status["x402"]["error"] = msg
@@ -810,8 +861,16 @@ def _configure_x402(
 
         server = x402ResourceServer(facilitator)
         server.register(settings.x402_network, ExactEvmServerScheme())
+        server.register_extension(bazaar_resource_server_extension)
 
         base_price = _format_usd_price(settings.price_per_conversion_usd)
+        tiers = status["x402"]["pricing_tiers"]
+        price_description = (
+            f"${tiers[0]['price_usd']} to ${tiers[-1]['price_usd']} per conversion "
+            "based on image complexity and quality."
+            if tiers[0]["price_usd"] != tiers[-1]["price_usd"]
+            else f"{base_price} per conversion."
+        )
 
         def _resolve_dynamic_price(context: Any) -> str:
             req = getattr(context.adapter, "_request", None)
@@ -834,13 +893,17 @@ def _configure_x402(
                         pay_to=pay_to,
                     ),
                 ],
+                service_name="SvgBot",
+                icon_url="https://svg.bot/assets/SvgBot.png",
+                tags=["svg", "vectorization", "image-processing"],
                 description=(
-                    "Vectorize an image to fontless SVG "
-                    "(dynamic price scales with image complexity)"
-                    if settings.x402_dynamic_pricing
-                    else "Vectorize an image to fontless SVG"
+                    "SvgBot converts raster logos, icons and illustrations to scalable SVG "
+                    "from an image upload or public URL. Returns a job ID for status at "
+                    "GET /api/jobs/{job_id} and SVG download at GET /api/jobs/{job_id}/svg. "
+                    f"{price_description}"
                 ),
                 mime_type="application/json",
+                extensions=_vectorize_discovery(),
             ),
         }
 

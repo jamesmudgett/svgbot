@@ -35,6 +35,7 @@ class _FakeFacilitator:
         self.settle_success = settle_success
         self.verify_calls = 0
         self.settle_calls = 0
+        self.settled_discovery = None
 
     def get_supported(self):
         from x402.schemas import SupportedKind, SupportedResponse
@@ -61,10 +62,12 @@ class _FakeFacilitator:
         )
 
     async def settle(self, payload: Any, requirements: Any):
+        from x402.extensions.bazaar import extract_discovery_info
         from x402.schemas import SettleResponse
 
         self.settle_calls += 1
         if self.settle_success:
+            self.settled_discovery = extract_discovery_info(payload, requirements)
             return SettleResponse(
                 success=True,
                 transaction="0x" + "ab" * 32,
@@ -138,6 +141,7 @@ def _make_signed_header(payment_required_header: str) -> str:
     payload = {
         "x402Version": 2,
         "resource": req_obj.get("resource"),
+        "extensions": req_obj.get("extensions", {}),
         "accepted": accepted,
         "payload": {
             "signature": "0x" + "11" * 65,
@@ -184,6 +188,56 @@ def test_x402_unpaid_request_returns_402_with_payment_required_and_cors(
     assert accept["payTo"].lower() == TEST_EVM_ADDRESS.lower()
     # $0.01 USDC at 6 decimals = 10000 atomic units
     assert accept["amount"] == "10000"
+
+
+def test_bazaar_example_validates_and_reaches_settlement(monkeypatch: pytest.MonkeyPatch):
+    from jsonschema import Draft202012Validator
+    from x402.extensions.bazaar import validate_discovery_extension, validate_discovery_extension_spec
+
+    network = "eip155:8453"
+    fac = _FakeFacilitator(supported_networks=[network])
+    app, _ = _build_paid_app(monkeypatch, facilitator=fac, network=network)
+    client = TestClient(app, base_url="https://api.svg.bot")
+    probe = client.post("/api/vectorize")
+    assert probe.status_code == 402
+    challenge = json.loads(base64.b64decode(probe.headers["payment-required"]))
+    resource = challenge["resource"]
+    assert resource["url"] == "https://api.svg.bot/api/vectorize"
+    assert resource["serviceName"] == "SvgBot"
+    assert resource["iconUrl"].endswith("/SvgBot.png")
+    assert "$0.01 to $0.03" in resource["description"]
+    assert len(resource["description"]) <= 500
+
+    bazaar = challenge["extensions"]["bazaar"]
+    for validate in (validate_discovery_extension_spec, validate_discovery_extension):
+        result = validate(bazaar)
+        assert result.valid, result.errors
+    example = bazaar["info"]["input"]
+    assert example["method"] == "POST"
+    assert example["bodyType"] == "form-data"
+    schemas = bazaar["schema"]["properties"]
+    body = Draft202012Validator(schemas["input"]["properties"]["body"])
+    assert body.is_valid({"file": "upload.png", "quality": "high"})
+    assert not body.is_valid({"quality": "standard"})
+    assert not body.is_valid({"file": "upload.png", "quality": "ultra"})
+
+    # Replay the catalog example as multipart, without fetching the image or moving funds.
+    fields = {key: (None, value) for key, value in example["body"].items()}
+    unpaid = client.post("/api/vectorize", files=fields)
+    assert unpaid.status_code == 402
+    assert unpaid.headers["x-svgbot-price-usd"] == "0.01"
+    monkeypatch.setattr("app.services.jobs.create_job", lambda *args, **kwargs: "test-job")
+    paid = client.post(
+        "/api/vectorize",
+        files=fields,
+        headers={"PAYMENT-SIGNATURE": _make_signed_header(unpaid.headers["payment-required"])},
+    )
+    assert paid.status_code == 200
+    Draft202012Validator(schemas["output"]["properties"]["example"]).validate(paid.json())
+    assert fac.settle_calls == 1
+    assert fac.settled_discovery.resource_url == resource["url"]
+    assert fac.settled_discovery.method == "POST"
+    assert fac.settled_discovery.service_name == "SvgBot"
 
 
 def test_x402_free_endpoints_remain_accessible_without_payment(
@@ -562,6 +616,7 @@ def test_x402_static_pricing_and_max_price_cap(monkeypatch: pytest.MonkeyPatch):
         base64.b64decode(r_static.headers["payment-required"]).decode("utf-8")
     )
     assert decoded_static["accepts"][0]["amount"] == "10000"
+    assert decoded_static["resource"]["description"].endswith("$0.01 per conversion.")
 
     # Dynamic mode respects X402_MAX_PRICE_USD ceiling (including sub-cent caps)
     capped_app, _ = _build_paid_app(
@@ -582,4 +637,5 @@ def test_x402_static_pricing_and_max_price_cap(monkeypatch: pytest.MonkeyPatch):
         base64.b64decode(r_capped.headers["payment-required"]).decode("utf-8")
     )
     assert decoded_capped["accepts"][0]["amount"] == "18000"
+    assert "$0.01 to $0.018" in decoded_capped["resource"]["description"]
 
