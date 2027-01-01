@@ -124,6 +124,49 @@ def _build_app(
     return test_app, status
 
 
+@pytest.mark.parametrize("dynamic", [True, False])
+def test_mpp_openapi_matches_tempo_charge(monkeypatch, dynamic):
+    from mpp import discovery
+
+    settings = Settings(
+        payments_enabled=True,
+        price_per_conversion_usd="0.015",
+        x402_dynamic_pricing=dynamic,
+        mpp_secret_key=TEST_MPP_SECRET,
+        mpp_tempo_recipient=TEST_MPP_RECIPIENT,
+        mpp_tempo_currency=TEST_MPP_CURRENCY,
+    )
+    app, _ = _build_app(monkeypatch, settings=settings)
+    client = TestClient(app)
+    response = client.get("/openapi.json")
+    assert TEST_MPP_SECRET not in response.text
+    document = response.json()
+    assert not discovery.validate(document)
+    listing = client.get("/.well-known/mpp-discovery").json()
+    assert document["info"]["description"] == listing["description"]
+    assert document["x-service-info"]["docs"]["homepage"] == "https://svg.bot"
+    assert document == client.get("/openapi.json").json()
+    operation = document["paths"]["/api/vectorize"]["post"]
+    assert "multipart/form-data" in operation["requestBody"]["content"]
+    assert "application/json" in operation["responses"]["200"]["content"]
+    assert "WWW-Authenticate" in operation["responses"]["402"]["headers"]
+    assert "x-payment-info" not in document["paths"]["/api/estimate"]["post"]
+    (offer,) = operation["x-payment-info"]["offers"]
+    assert offer["method"] == "tempo"
+    assert offer["intent"] == "charge"
+    assert offer["currency"].lower() == TEST_MPP_CURRENCY.lower()
+    assert offer["recipient"].lower() == TEST_MPP_RECIPIENT.lower()
+    assert offer["amount"] == (None if dynamic else "15000")
+    assert "$0.015" in offer["description"]
+
+
+def test_no_mpp_openapi_offer_without_configured_processor(monkeypatch):
+    app, _ = _build_app(monkeypatch, settings=Settings(payments_enabled=False))
+    document = TestClient(app).get("/openapi.json").json()
+    assert "x-payment-info" not in document["paths"]["/api/vectorize"]["post"]
+    assert "x-service-info" not in document
+
+
 def test_real_pympp_initializes_and_issues_dynamic_complexity_challenges(
     monkeypatch: pytest.MonkeyPatch, logo_png: bytes
 ):

@@ -6,12 +6,21 @@ Instructions for autonomous agents paying **$0.01 - $0.03 USD per image conversi
 
 | Resource | URL |
 |----------|-----|
+| OpenAPI 3.1 with Tempo offers when MPP is configured | `GET /openapi.json` |
 | Agent instructions (JSON) | `GET /.well-known/agent-api` |
 | MPP / x402 discovery | `GET /.well-known/mpp-discovery` |
 | AWS Marketplace quote-signing public key (when configured) | `GET /.well-known/jwks.json` |
 | Health and payment readiness | `GET /health` |
 
 Replace `https://your-host` with your deployed API base URL (e.g. `http://127.0.0.1:8000` in development).
+
+## How Auto chooses a trace
+
+With `engine=auto`, SvgBot looks at the image's palette, edge density and transparency. It tries several VTracer settings and renders each candidate SVG back to pixels to compare it with the source. For example, a two-color logo can also get a monochrome trace that isolates its solid colors before tracing the outlines. Photos skip the smooth-curve and monochrome passes.
+
+For logos, the ranking balances how closely the colors and contours match, then subtracts a penalty for extra paths and jagged segments. A clean curve can beat a staircase of tiny lines even if their colors match equally well. Illustrations and photos rank by color fidelity across several resolutions. After selection, SvgBot can refine areas that still differ from the original.
+
+The completed job's `result.metrics` includes `engine`, `candidate_scores` and `decision`. For logos, the displayed `mean` is before the path penalty, so the highest mean need not win. The conversion quote covers all the trials for that job.
 
 ## Pricing
 
@@ -66,9 +75,25 @@ WORKER_MAX_QUEUE_SIZE=64
 WORKER_EXECUTION_MODE=process
 ```
 
-The default backend image installs `x402[fastapi,evm]`, `cdp-sdk` for Coinbase JWT authentication, and `pympp` from `backend/requirements.txt`.
+The default backend image installs `x402[fastapi,evm,extensions]`, `cdp-sdk` for Coinbase JWT authentication, and `pympp` from `backend/requirements.txt`.
 
 For EVM, confirm readiness via `GET /health`: verify `"payments": true`, `"payment_protocols"` includes `"x402"`, and `"x402.configured"` is `true`. Note that `https://x402.org/facilitator` supports Base Sepolia (`eip155:84532`); for Base mainnet (`eip155:8453`), point `X402_FACILITATOR_URL` at a mainnet facilitator.
+
+### Coinbase Bazaar listing
+
+With EVM x402 configured, the `PAYMENT-REQUIRED` header on `POST /api/vectorize` includes `extensions.bazaar` with multipart inputs, a public example and the JSON job response schema. The example uses `https://svg.bot/assets/fox.png`, not a buyer's image. The price in `accepts` is the quote for the current request.
+
+1. Deploy the backend with the updated requirements. For a Base mainnet listing, use `X402_NETWORK=eip155:8453` and the Coinbase CDP facilitator with the existing CDP key pair. No additional discovery key is needed.
+2. Check the public POST route with the [Agentic Market validator](https://agentic.market/validate) or the API below. Look for `valid: true` and `simulation.outcome: "accepted"`. Validation does not spend funds or publish a listing.
+
+```bash
+curl -sS https://api.cdp.coinbase.com/platform/v2/x402/validate \
+  -H 'Content-Type: application/json' \
+  -d '{"resource":"https://api.svg.bot/api/vectorize","method":"POST"}'
+```
+
+3. Complete one authorized paid conversion with a funded Base USDC buyer using an x402 v2 client that echoes `resource` and `extensions.bazaar` in its payment payload. The example URL at standard quality costs $0.01 with default settings. MPP, AWS Billing and free browser conversions do not trigger CDP indexing.
+4. Allow up to 15 minutes after settlement, then search [Agentic Market](https://agentic.market) for SvgBot. Indexing is subject to [Coinbase metadata screening](https://docs.cdp.coinbase.com/x402/seller/get-discovered).
 
 ## AWS Billing
 
@@ -207,6 +232,8 @@ Use an [x402 client library](https://docs.x402.org) for your stack rather than h
 ## MPP (Machine Payments Protocol)
 
 SvgBot supports **MPP Tempo charge** (`pympp>=0.35.0`) standalone or **simultaneously alongside x402** on `POST /api/vectorize`, using the exact same dynamic complexity-based pricing tiers.
+
+The [OpenAPI document](https://api.svg.bot/openapi.json) lists the configured Tempo currencies under `paths["/api/vectorize"].post["x-payment-info"].offers`. An `amount` of `null` means the price varies by request, not that the conversion is free. Fixed amounts are in token base units. The runtime `402` challenge determines the exact payment. See [MPP directory submission](MPP_LISTING.md) for registration and validation.
 
 ### Agent steps
 

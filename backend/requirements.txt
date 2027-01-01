@@ -16,7 +16,7 @@ pytest-asyncio>=0.24.0
 svgpathtools>=1.6.1
 
 # HTTP 402: USDC, AWS Marketplace Agentic Commerce and MPP
-x402[fastapi,evm]>=2.20.0,<3
+x402[fastapi,evm,extensions]>=2.32.0,<3
 cdp-sdk>=1.54.2,<2
 fiat-extension-for-x402>=1.0.2,<2
 PyJWT[crypto]>=2.15.1,<3
