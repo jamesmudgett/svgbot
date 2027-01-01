@@ -483,40 +483,50 @@ def clean_logo_for_tracing(
     pal_lab = cv2.cvtColor(pal_rgb.reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).reshape(
         -1, 3
     ).astype(np.float32)
-    img_lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    img_lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
 
-    dists = np.empty((rgb.shape[0], rgb.shape[1], k_count), dtype=np.float32)
-    for k in range(k_count):
-        diff = img_lab - pal_lab[k]
-        dists[..., k] = (diff * diff).sum(axis=2)
-    labels = np.argmin(dists, axis=2).astype(np.int32)
+    # Keep one running minimum instead of several H x W x K tensors at
+    # supersampled resolution. Lab channels are bytes, so each squared
+    # difference has only 256 possible values. Strict < preserves argmin ties.
+    channels = cv2.split(img_lab)
+    values = np.arange(256, dtype=np.float32)
+    min_dist = np.full(alpha.shape, np.inf, dtype=np.float32)
+    labels = np.zeros(alpha.shape, dtype=np.int32)
+    for k, color in enumerate(pal_lab):
+        dist = cv2.LUT(channels[0], (values - color[0]) ** 2)
+        for channel, center in zip(channels[1:], color[1:]):
+            dist += cv2.LUT(channel, (values - center) ** 2)
+        labels[dist < min_dist] = k
+        np.minimum(dist, min_dist, out=min_dist)
+    del channels, dist
 
     if defringe and k_count >= 3:
-        min_dist = np.take_along_axis(dists, labels[..., None], axis=2)[..., 0]
-        grad_kernel = np.ones((3, 3), np.uint8)
-        grad = (
-            cv2.dilate(rgb, grad_kernel).astype(np.int16)
-            - cv2.erode(rgb, grad_kernel).astype(np.int16)
-        ).max(axis=2)
+        grad = cv2.morphologyEx(rgb, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+        flat = cv2.inRange(grad, (0, 0, 0), (16, 16, 16)) > 0
         # Pixels already very close to a discovered palette color (dE <= ~8,
         # squared Lab dist <= 64) are genuine thin features (e.g. 3px bars,
         # specular eye highlights, small gems) and stay valid seeds even when
         # their 3x3 gradient is high.
-        seed = fg & ((min_dist <= 64.0) | ((min_dist <= 140.0) & (grad <= 16)))
+        seed = fg & ((min_dist <= 64.0) | ((min_dist <= 140.0) & flat))
         edge_pixels = fg & (~seed)
         if edge_pixels.any() and seed.any():
             radius = max(3, 2 * eff_scale + 1)
             dil_kernel = cv2.getStructuringElement(
                 cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1)
             )
-            allowed = np.zeros((rgb.shape[0], rgb.shape[1], k_count), dtype=bool)
-            for k in range(k_count):
-                seed_k = ((labels == k) & seed).astype(np.uint8) * 255
-                allowed[..., k] = cv2.dilate(seed_k, dil_kernel) > 0
-            has_any_allowed = allowed.any(axis=2)
-            masked_dists = np.where(allowed, dists, 1e12)
-            constrained = np.argmin(masked_dists, axis=2).astype(np.int32)
-            labels = np.where(edge_pixels & has_any_allowed, constrained, labels)
+            # Only non-seed pixels need a constrained second choice. Keep
+            # the initial label where no palette color has a nearby seed.
+            edge_lab = img_lab[edge_pixels].astype(np.float32)
+            constrained = labels[edge_pixels]
+            best = np.full(len(edge_lab), np.inf, dtype=np.float32)
+            for k, color in enumerate(pal_lab):
+                seed_k = ((labels == k) & seed).astype(np.uint8)
+                allowed = cv2.dilate(seed_k, dil_kernel)[edge_pixels] > 0
+                distance = np.sum((edge_lab - color) ** 2, axis=1)
+                closer = allowed & (distance < best)
+                constrained[closer] = k
+                best[closer] = distance[closer]
+            labels[edge_pixels] = constrained
 
     out = np.zeros_like(arr)
     out[..., :3] = pal_rgb[labels]
